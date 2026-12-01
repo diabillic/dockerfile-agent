@@ -16,18 +16,113 @@
 #   network=<docker network>       (created if missing; the container joins it instead of the default bridge)
 #   host=<name>:<IPv4 address>     (an /etc/hosts entry, e.g. to reach a device by the name on its certificate)
 #   hostname=<name>                (the container's hostname, for apps that show it, instead of its id)
+#   ci_deploy=true                 (lets `deploy` deploy this app via CI, if every other line is hostname=, host= or
+#                                   a :ro mount= of /etc/agents/<name>/... or /etc/agents/<name>.*)
 set -euo pipefail
 
 NAME=${1:?usage: agent-deploy <name>}
 [[ "$NAME" =~ ^[a-z][a-z0-9-]{1,40}$ ]] || { echo "bad name" >&2; exit 2; }
-STAGE=/home/deploy/staging/$NAME
+exec 9>"/run/agent-deploy-$NAME.lock"
+flock 9
+
+# Root-managed apps (/etc/agents/NAME.extra) are refused for `deploy`, unless the root-written .extra
+# opts in with ci_deploy=true and holds nothing but hostname=, host= and :ro mounts of /etc/agents/NAME files.
+extra_ci_ok() {
+  local f=$1 name=$2 line ci=0
+  [[ -f "$f" && ! -L "$f" && "$(stat -c %u "$f")" == 0 ]] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      ""|"#"*) ;;
+      ci_deploy=true) ci=1 ;;
+      hostname=*|host=*) ;;
+      mount=*)
+        [[ "${line#mount=}" =~ ^/etc/agents/$name[/.][A-Za-z0-9._/-]*:/[A-Za-z0-9._/-]+:ro$ && "$line" != *..* ]] || return 1 ;;
+      *) return 1 ;;
+    esac
+  done < "$f"
+  [[ $ci == 1 ]]
+}
+
+CI_OK=0
+if [[ "${SUDO_USER:-}" == "deploy" && ( -e "/etc/agents/$NAME.extra" || -L "/etc/agents/$NAME.extra" ) ]]; then
+  if extra_ci_ok "/etc/agents/$NAME.extra" "$NAME"; then
+    CI_OK=1
+  else
+    echo "refused: root-managed app" >&2
+    exit 2
+  fi
+fi
+
+ROOT_STAGE=/var/lib/agents-staging/$NAME
+DEPLOY_STAGE=/home/deploy/staging/$NAME
+WORK=""
+LEGACY_STAGE=0
+cleanup() { [[ -n "$WORK" ]] && rm -rf "$WORK"; }
+trap cleanup EXIT
+
+if [[ -z "${SUDO_USER:-}" && -d "$ROOT_STAGE" && ! -L "$ROOT_STAGE" ]]; then
+  STAGE=$ROOT_STAGE
+elif [[ -n "${SUDO_USER:-}" && $CI_OK == 0 && ( -e "/etc/agents/$NAME.extra" || -L "/etc/agents/$NAME.extra" ) ]]; then
+  echo "refused: root-managed app requires $ROOT_STAGE" >&2
+  exit 2
+else
+  if [[ -z "${SUDO_USER:-}" && ( -e "/etc/agents/$NAME.extra" || -L "/etc/agents/$NAME.extra" ) ]]; then
+    # Root run (agent-redeploy) of an app last staged by the old deploy-app.sh.
+    echo "warning: $NAME is staged in $DEPLOY_STAGE, not $ROOT_STAGE; re-stage it with deploy-app.sh" >&2
+    LEGACY_STAGE=1
+  fi
+  [[ -d "$DEPLOY_STAGE" && ! -L "$DEPLOY_STAGE" && "$(realpath -e "$DEPLOY_STAGE" 2>/dev/null)" == "$DEPLOY_STAGE" ]] \
+    || { echo "staging path is missing or a symlink" >&2; exit 2; }
+  WORK=$(mktemp -d)
+  chmod 700 "$WORK"
+  STAGE=$WORK/stage
+  install -d -m 700 -o root -g root "$STAGE"
+  runuser -u deploy -- tar -C "$DEPLOY_STAGE" -cf - . > "$WORK/stage.tar"
+  python3 - "$WORK/stage.tar" "$STAGE" <<'EOF'
+import os, sys, tarfile
+
+tar_path, dest = sys.argv[1], os.path.realpath(sys.argv[2])
+with tarfile.open(tar_path, "r:") as tf:
+    members = tf.getmembers()
+    for m in members:
+        if m.issym() or m.islnk() or not (m.isdir() or m.isreg()):
+            print(f"refused non-regular entry in staging: {m.name}", file=sys.stderr)
+            sys.exit(2)
+        parts = m.name.replace("\\", "/").split("/")
+        if os.path.isabs(m.name) or ".." in parts:
+            print(f"refused unsafe path in staging: {m.name}", file=sys.stderr)
+            sys.exit(2)
+    for m in members:
+        rel = os.path.normpath(m.name)
+        if rel == ".":
+            continue
+        target = os.path.join(dest, rel)
+        if os.path.commonpath([dest, target]) != dest:
+            print(f"refused path escape in staging: {m.name}", file=sys.stderr)
+            sys.exit(2)
+        if m.isdir():
+            os.makedirs(target, mode=0o755, exist_ok=True)
+        else:
+            os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
+            src = tf.extractfile(m)
+            with open(target, "wb") as out:
+                if src:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+            os.chmod(target, 0o755 if (m.mode & 0o111) else 0o644)
+EOF
+  rm -f "$WORK/stage.tar"
+fi
+
+if [[ -n "$(find "$STAGE" -type l -print -quit)" ]]; then
+  echo "symlinks are not allowed in staging" >&2
+  exit 2
+fi
 CTX=$STAGE/context
-# No symlinks: they could point root's reads (agent.env goes into the container) at host files.
-[[ "$(realpath -e "$STAGE" 2>/dev/null)" == "$STAGE" ]] || { echo "staging path is missing or a symlink" >&2; exit 2; }
-for f in "$CTX" "$STAGE/agent.env" "$STAGE/deploy.env"; do
-  [[ ! -L "$f" ]] || { echo "$f is a symlink" >&2; exit 2; }
-done
-[[ -f "$CTX/Dockerfile"&& -f "$STAGE/agent.env" && -f "$STAGE/deploy.env" ]] \
+[[ -f "$CTX/Dockerfile" && -f "$STAGE/agent.env" && -f "$STAGE/deploy.env" ]] \
   || { echo "staging is incomplete (need context/Dockerfile, agent.env, deploy.env)" >&2; exit 1; }
 
 # deploy.env: KEY=VALUE lines, read (never sourced) and validated.
@@ -38,10 +133,10 @@ KIND=${KIND:-agent}
 [[ -z "$PUBLISH" || "$PUBLISH" =~ ^[0-9]{2,5}:[0-9]{2,5}(,[0-9]{2,5}:[0-9]{2,5})*$ ]] || { echo "bad PUBLISH" >&2; exit 2; }
 [[ "$PRIORITY" =~ ^(high|low)-priority$ ]] || { echo "bad PRIORITY" >&2; exit 2; }
 [[ "$KIND" =~ ^(agent|app)$ ]] || { echo "bad KIND" >&2; exit 2; }
-
-# Settings: root-only on the host, handed to the container at start.
-install -d -m 700 /etc/agents
-install -m 600 "$STAGE/agent.env" "/etc/agents/$NAME.env"
+if [[ "$KIND" == "app" && "$STAGE" != /var/lib/agents-staging/* && $LEGACY_STAGE == 0 ]]; then
+  echo "refused: KIND=app requires root staging" >&2
+  exit 2
+fi
 
 IMAGE="agents/$NAME:${REVISION:0:12}"
 echo "==> Building $IMAGE (fresh base image, apt full-upgrade)"
@@ -53,14 +148,23 @@ mapfile -t vols < <(docker image inspect -f '{{range $k, $v := .Config.Volumes}}
 args=(--name "$NAME" --restart unless-stopped --env-file "/etc/agents/$NAME.env"
       --label "homelab.priority=$PRIORITY" --label "homelab.revision=$REVISION" --label "homelab.kind=$KIND"
       --log-opt max-size=10m --log-opt max-file=3)
+if [[ "$KIND" == "agent" ]]; then
+  args+=(--cap-drop=ALL --security-opt=no-new-privileges:true)
+fi
 extra=/etc/agents/$NAME.extra
+allow_root=0
 if [[ -f "$extra" && ! -L "$extra" && "$(stat -c %u "$extra")" == 0 ]]; then
   while IFS= read -r line; do
     case "$line" in
       ""|"#"*) ;;
+      ci_deploy=true) ;;
+      allow_root=true)
+        allow_root=1 ;;
+      allow_root=false)
+        allow_root=0 ;;
       mount=*)
         m=${line#mount=}
-        [[ "$m" =~ ^/[A-Za-z0-9._/-]+:/[A-Za-z0-9._/-]+(:ro)?$ ]] || { echo "bad mount in $extra" >&2; exit 2; }
+        [[ "$m" =~ ^/[A-Za-z0-9._/-]+:/[A-Za-z0-9._/-]+(:ro)?$ && "$m" != *..* ]] || { echo "bad mount in $extra" >&2; exit 2; }
         args+=(-v "$m") ;;
       network=*)
         net=${line#network=}
@@ -79,14 +183,118 @@ if [[ -f "$extra" && ! -L "$extra" && "$(stat -c %u "$extra")" == 0 ]]; then
     esac
   done < "$extra"
 fi
+
+owner=""
+if [[ -z "$user" ]]; then
+  if [[ $allow_root != 1 ]]; then
+    echo "refused: container USER must be non-root" >&2
+    exit 2
+  fi
+else
+  [[ "$user" =~ ^([A-Za-z_][A-Za-z0-9_.-]*|[0-9]+)(:([A-Za-z_][A-Za-z0-9_.-]*|[0-9]+))?$ ]] \
+    || { echo "bad container USER: $user" >&2; exit 2; }
+  u=${user%%:*}
+  g=""
+  [[ "$user" == *:* ]] && g=${user#*:}
+  if [[ ( "$u" == "root" || "$u" =~ ^0+$ ) && $allow_root != 1 ]]; then
+    echo "refused: container USER must be non-root (got '$user')" >&2
+    exit 2
+  fi
+  if [[ "$u" =~ ^[0-9]+$ && "$g" =~ ^[0-9]+$ ]]; then
+    uid=$((10#$u))
+    if [[ $uid == 0 && $allow_root != 1 ]]; then
+      echo "refused: container USER must be non-root (got '$user')" >&2
+      exit 2
+    fi
+    owner="$uid:$((10#$g))"
+  else
+    owner=$(python3 - "$IMAGE" "$u" "$g" "$allow_root" <<'EOF'
+import io, subprocess, sys, tarfile
+
+image, u, g, allow_root = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+cid = subprocess.check_output(["docker", "create", image], text=True).strip()
+try:
+    def read_etc(name):
+        p = subprocess.run(["docker", "cp", f"{cid}:/etc/{name}", "-"], capture_output=True)
+        if p.returncode != 0 or not p.stdout:
+            return ""
+        with tarfile.open(fileobj=io.BytesIO(p.stdout), mode="r:*") as tf:
+            for m in tf.getmembers():
+                if m.isreg() and m.name.lstrip("./") == name:
+                    f = tf.extractfile(m)
+                    return f.read().decode("utf-8", errors="replace") if f else ""
+        return ""
+
+    passwd = read_etc("passwd")
+    group = read_etc("group")
+finally:
+    subprocess.run(["docker", "rm", "-f", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+uid, primary_gid = None, None
+if u.isdigit():
+    uid = int(u)
+    for line in passwd.splitlines():
+        parts = line.split(":")
+        if len(parts) >= 4 and parts[2].isdigit() and int(parts[2]) == uid:
+            primary_gid = int(parts[3]) if parts[3].isdigit() else None
+            break
+else:
+    for line in passwd.splitlines():
+        parts = line.split(":")
+        if len(parts) >= 4 and parts[0] == u and parts[2].isdigit() and parts[3].isdigit():
+            uid, primary_gid = int(parts[2]), int(parts[3])
+            break
+
+if uid is None:
+    print(f"unknown container user: {u}", file=sys.stderr)
+    sys.exit(2)
+if uid == 0 and not allow_root:
+    print("refused: container USER resolves to uid 0", file=sys.stderr)
+    sys.exit(2)
+
+gid = None
+if g:
+    if g.isdigit():
+        gid = int(g)
+    else:
+        for line in group.splitlines():
+            parts = line.split(":")
+            if len(parts) >= 3 and parts[0] == g and parts[2].isdigit():
+                gid = int(parts[2])
+                break
+        if gid is None:
+            print(f"unknown container group: {g}", file=sys.stderr)
+            sys.exit(2)
+else:
+    gid = primary_gid
+
+print(f"{uid}:{gid}" if gid is not None else str(uid))
+EOF
+)
+  fi
+fi
+
 for v in "${vols[@]}"; do
+  [[ "$v" =~ ^/[A-Za-z0-9._/-]+$ && "$v" != *..* ]] \
+    || { echo "bad VOLUME path: $v" >&2; exit 2; }
+  [[ "$(basename "$v")" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+    || { echo "bad VOLUME path: $v" >&2; exit 2; }
   vol="$NAME-data"; [[ ${#vols[@]} -gt 1 ]] && vol="$NAME-$(basename "$v")"
   args+=(-v "$vol:$v")
-  # Data copied in from elsewhere must belong to the image's user.
-  [[ -n "$user" ]] && docker run --rm --user 0 --entrypoint chown -v "$vol:$v" "$IMAGE" -R "$user:" "$v"
+  if [[ -n "$owner" ]]; then
+    docker volume create "$vol" >/dev/null
+    mp=$(docker volume inspect -f '{{.Mountpoint}}' "$vol")
+    [[ -n "$mp" && -d "$mp" && ! -L "$mp" && "$mp" != "/" ]] \
+      || { echo "bad volume mountpoint for $vol: $mp" >&2; exit 2; }
+    chown -hR "$owner" "$mp"
+  fi
 done
 IFS=, read -r -a ports <<<"$PUBLISH"
 for p in "${ports[@]}"; do [[ -n "$p" ]] && args+=(-p "$p"); done
+
+# Settings: root-only on the host, handed to the container at start.
+install -d -m 700 /etc/agents
+install -m 600 "$STAGE/agent.env" "/etc/agents/$NAME.env"
 
 had_prev=0
 if docker container inspect "$NAME" >/dev/null 2>&1; then
@@ -97,7 +305,15 @@ if docker container inspect "$NAME" >/dev/null 2>&1; then
 fi
 
 echo "==> Starting $NAME"
-docker run -d "${args[@]}" "$IMAGE" >/dev/null
+if ! docker run -d "${args[@]}" "$IMAGE" >/dev/null; then
+  echo "$NAME failed to run; rolling back" >&2
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  if [[ $had_prev == 1 ]]; then
+    docker rename "$NAME-prev" "$NAME"
+    docker start "$NAME" >/dev/null
+  fi
+  exit 1
+fi
 sleep 20
 state=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$NAME")
 if [[ "$state" == "true 0" ]]; then

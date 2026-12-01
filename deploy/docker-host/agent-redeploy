@@ -40,9 +40,19 @@ print(json.dumps({"containers": rows}))'
     python3 - "$STATUS" <<'EOF'
 import json, os, re, subprocess, sys, time
 path = sys.argv[1]
-root = "/home/deploy/staging"
-names = sorted(n for n in os.listdir(root)
-               if re.fullmatch(r"[a-z][a-z0-9-]{1,40}", n) and os.path.isfile(f"{root}/{n}/deploy.env"))
+roots = ["/var/lib/agents-staging", "/home/deploy/staging"]
+seen = set()
+for root in roots:
+    if not os.path.isdir(root) or os.path.islink(root):
+        continue
+    for n in os.listdir(root):
+        if (
+            re.fullmatch(r"[a-z][a-z0-9-]{1,40}", n)
+            and not os.path.islink(f"{root}/{n}")
+            and os.path.isfile(f"{root}/{n}/deploy.env")
+        ):
+            seen.add(n)
+names = sorted(seen)
 status = {"started": time.time(), "finished": None, "agents": names, "results": {}}
 
 def save():

@@ -79,8 +79,15 @@ built fully patched, kept in `<app>-data`, and rebuilt every week. `apps/uptime-
 
 Apps that need more, such as the Docker socket, get root-only run options through `EXTRA`
 (`mount=/host:/container[:ro]`, `network=<name>`). It's written to `/etc/agents/<app>.extra`, where staged files can't
-reach. `apps/docker-socket-proxy` gives Uptime Kuma a read-only view of a host's containers. On the monitoring
-host, share a private network with it (`EXTRA=network=kuma`). Elsewhere, publish it and limit it with `docker-host.sh`'s
+reach. The `deploy` user (CI) can't deploy an app that has an `.extra`, unless that root-written file contains `ci_deploy=true` and
+nothing else but `hostname=`, `host=` and `:ro` mounts of `/etc/agents/<app>/...` or `/etc/agents/<app>.*` (claude-remote's case);
+`network=`, `allow_root=`, the Docker socket or a writable mount keep it root-only. Apps staged by an older `deploy-app.sh` live in
+`/home/deploy/staging`; the weekly `agent-redeploy` still rebuilds them (with a warning) until `deploy-app.sh` is re-run.
+
+`apps/docker-socket-proxy` gives Uptime Kuma a read-only view of a host's containers. On the monitoring
+host, share a private network with it (`EXTRA=network=kuma`). The proxy refuses every client except loopback by default, so set `ALLOW_FROM` (space-separated addresses/CIDRs) in
+`/etc/agents/docker-socket-proxy.env` on each host: the `kuma` network's subnet where Kuma shares that network, otherwise
+the monitoring host's `/32`. Without it they get 403 after the next rebuild. Elsewhere, publish it and limit it with `docker-host.sh`'s
 `PORT_ALLOW=<port>=<monitoring host>`. Every container is labelled `homelab.kind` (`agent` or `app`), and
 `agent-redeploy list` reports them, which is how the Proxmox janitor finds agents to monitor. The LXC deployment below (`deploy/provision.sh`) still works as
 an alternative.

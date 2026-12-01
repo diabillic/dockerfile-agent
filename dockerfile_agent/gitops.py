@@ -7,11 +7,15 @@ pinned from its HTTPS meta API, never trusted on first use.
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import requests
+
+log = logging.getLogger(__name__)
 
 
 class GitError(RuntimeError):
@@ -23,9 +27,23 @@ class Git:
         self.known_hosts = known_hosts
 
     def pin_github_host_keys(self) -> None:
-        keys = requests.get("https://api.github.com/meta", timeout=20).json()["ssh_keys"]
-        Path(self.known_hosts).parent.mkdir(parents=True, exist_ok=True)
-        Path(self.known_hosts).write_text("".join(f"github.com {k}\n" for k in keys), encoding="utf-8")
+        path = Path(self.known_hosts)
+        keys = None
+        for attempt in range(3):
+            try:
+                keys = requests.get("https://api.github.com/meta", timeout=20).json()["ssh_keys"]
+                break
+            except Exception as e:
+                if path.is_file() and path.stat().st_size:
+                    log.warning("GitHub host keys unavailable (%s); reusing %s", e, path)
+                    return
+                if attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text("".join(f"github.com {k}\n" for k in keys), encoding="utf-8")
+        os.replace(tmp, path)
 
     def run(self, *args: str, cwd: str | None = None, key: str | None = None, timeout: int = 180) -> str:
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}

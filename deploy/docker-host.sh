@@ -15,6 +15,7 @@ set -euo pipefail
 : "${VM:?set VM=<node>:<vmid>}" "${RUNNERS:?set RUNNERS=\"<node>:<ctid> ...\" (runner LXCs allowed to deploy)}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 node=${VM%%:*}; vmid=${VM#*:}
+[[ "$vmid" =~ ^[0-9]+$ ]] || { echo "bad VM id: $vmid" >&2; exit 1; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 # Run a command in the VM through the guest agent and print its stdout.
@@ -33,9 +34,11 @@ for i in json.loads(out or "[]"):
             print(a["ip-address"]); sys.exit()
 EOF
 )
-[[ -n "$ip" ]] || { echo "VM $vmid reports no IPv4 address (is the guest agent running?)" >&2; exit 1; }
+ip_re='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+hostkey_re='^ssh-ed25519 [A-Za-z0-9+/=]+$'
+[[ "$ip" =~ $ip_re ]] || { echo "VM $vmid reports invalid IPv4 address: '$ip' (is the guest agent running?)" >&2; exit 1; }
 hostkey=$(gexec cat /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f1,2)
-[[ "$hostkey" == ssh-ed25519\ * ]] || { echo "couldn't read the VM's host key" >&2; exit 1; }
+[[ "$hostkey" =~ $hostkey_re ]] || { echo "couldn't read a valid ed25519 VM host key" >&2; exit 1; }
 echo "$ip $hostkey" > "$tmp/known_hosts"
 opts=(-o UserKnownHostsFile="$tmp/known_hosts" -o StrictHostKeyChecking=yes)
 [[ -n "${ADMIN_KEY:-}" ]] && opts+=(-i "$ADMIN_KEY" -o IdentitiesOnly=yes)
@@ -61,8 +64,10 @@ vm_scp "$HERE/docker-host/agent-deploy" "$HERE/docker-host/agent-redeploy" "$HER
 vm_ssh "DOCKER_API_ALLOW='${DOCKER_API_ALLOW:-}' PORT_ALLOW='${PORT_ALLOW:-}' TIMEZONE='${TIMEZONE:-}' bash /root/bootstrap-docker-host.sh /root/agent-deploy /root/runner_keys && rm -f /root/agent-deploy /root/agent-redeploy /root/agent-redeploy-ssh /root/bootstrap-docker-host.sh /root/runner_keys"
 
 echo "==> Pinning the VM's host key on the runners"
+kh_cmd='IFS= read -r line || exit 1; host=${line%% *}; mkdir -p ~/.ssh && chmod 700 ~/.ssh; touch ~/.ssh/known_hosts; awk -v h="$host" '\''$1 != h'\'' ~/.ssh/known_hosts > ~/.ssh/kh.tmp; printf '\''%s\n'\'' "$line" >> ~/.ssh/kh.tmp; mv ~/.ssh/kh.tmp ~/.ssh/known_hosts; chmod 600 ~/.ssh/known_hosts'
 for r in $RUNNERS; do
-  ssh "${r%%:*}" "pct exec ${r#*:} -- runuser -u runner -- sh -c \"grep -v '^$ip ' ~/.ssh/known_hosts 2>/dev/null > ~/.ssh/kh.tmp; echo '$ip $hostkey' >> ~/.ssh/kh.tmp; mv ~/.ssh/kh.tmp ~/.ssh/known_hosts\""
+  [[ "$r" =~ ^[A-Za-z0-9._@-]+:[0-9]+$ ]] || { echo "bad runner target: $r" >&2; exit 1; }
+  printf '%s %s\n' "$ip" "$hostkey" | ssh "${r%%:*}" "pct exec ${r#*:} -- runuser -u runner -- sh -c $(printf '%q' "$kh_cmd")"
 done
 
 echo "DOCKER_HOST=$ip"

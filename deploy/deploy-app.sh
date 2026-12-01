@@ -20,10 +20,10 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/context"
 cp -r "$ctx/." "$tmp/context/"
 if [[ -n "${ENV_FILE:-}" ]]; then cp "$ENV_FILE" "$tmp/agent.env"; else : > "$tmp/agent.env"; fi
-rev=$(cat "$tmp/context/"* | sha1sum | cut -c1-40)  # the app's "revision" is its build context
+rev=$(cd "$tmp/context" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha1sum | sha1sum | cut -c1-40)  # the app's "revision" is its build context
 printf 'REVISION=%s\nPUBLISH=%s\nPRIORITY=%s-priority\nKIND=app\n' "$rev" "${PUBLISH:-}" "${PRIORITY:-high}" > "$tmp/deploy.env"
 
-ssh "${opts[@]}" "root@$HOST" "rm -rf /home/deploy/staging/$APP && install -d -m 755 -o deploy -g deploy /home/deploy/staging/$APP"
-tar -C "$tmp" -cf - . | ssh "${opts[@]}" "root@$HOST" "tar -C /home/deploy/staging/$APP -xf - && chown -R deploy:deploy /home/deploy/staging/$APP"
+ssh "${opts[@]}" "root@$HOST" "install -d -m 700 -o root -g root /var/lib/agents-staging && rm -rf /var/lib/agents-staging/$APP && install -d -m 700 -o root -g root /var/lib/agents-staging/$APP"
+tar -C "$tmp" -cf - . | ssh "${opts[@]}" "root@$HOST" "tar -C /var/lib/agents-staging/$APP --no-same-owner -xf - && chown -R root:root /var/lib/agents-staging/$APP && chmod 700 /var/lib/agents-staging/$APP"
 printf '%s\n' "${EXTRA:-}" | ssh "${opts[@]}" "root@$HOST" "install -d -m 700 /etc/agents && umask 077 && cat > /etc/agents/$APP.extra"
 ssh "${opts[@]}" "root@$HOST" "/usr/local/sbin/agent-deploy $APP"

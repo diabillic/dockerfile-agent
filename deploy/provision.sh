@@ -45,15 +45,22 @@ scp -q "$HERE/proxmox/create-lxc.sh" "$HERE/lxc/bootstrap-runner.sh" "$HERE/lxc/
   "$HERE/lxc/dockerfile-agent-install" "$PVE:$REMOTE/"
 scp -q "$ADMIN_PUBKEY" "$PVE:$REMOTE/admin.pub"
 
+ip_re='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+hostkey_re='^ssh-ed25519 [A-Za-z0-9+/=]+$'
+
 echo "==> Runner LXC"
 out=$(ssh "$PVE" "$passthru MEMORY=2048 CORES=2 DISK=12 bash $REMOTE/create-lxc.sh ${RUNNER_CTID:-auto} $RUNNER_NAME $REMOTE/admin.pub ci")
 echo "$out"
 RCT=$(kv CTID "$out"); RIP=$(kv IP "$out")
+[[ "$RCT" =~ ^[0-9]+$ ]] || { echo "bad runner CTID: $RCT" >&2; exit 1; }
+[[ "$RIP" =~ $ip_re ]] || { echo "bad runner IP: $RIP" >&2; exit 1; }
 
 echo "==> Agent LXC"
 out=$(ssh "$PVE" "$passthru bash $REMOTE/create-lxc.sh ${AGENT_CTID:-auto} $AGENT_NAME $REMOTE/admin.pub docker")
 echo "$out"
 ACT=$(kv CTID "$out"); AIP=$(kv IP "$out"); AMAC=$(kv MAC "$out")
+[[ "$ACT" =~ ^[0-9]+$ ]] || { echo "bad agent CTID: $ACT" >&2; exit 1; }
+[[ "$AIP" =~ $ip_re ]] || { echo "bad agent IP: $AIP" >&2; exit 1; }
 
 echo "==> Registering GitHub runner for $REPO on CT $RCT ($RUNNER_DIR)"
 token=$("$GH" api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token)
@@ -62,13 +69,13 @@ out=$(ssh "$PVE" "pct push $RCT $REMOTE/bootstrap-runner.sh /root/bootstrap-runn
   RUNNER_NAME=$RUNNER_NAME RUNNER_DIR=$RUNNER_DIR bash /root/bootstrap-runner.sh")
 echo "$out" | grep -v '^DEPLOY_PUBKEY='
 DEPLOY_PUBKEY=$(kv DEPLOY_PUBKEY "$out")
-[[ -n "$DEPLOY_PUBKEY" ]] || { echo "runner bootstrap did not return a deploy key" >&2; exit 1; }
+[[ "$DEPLOY_PUBKEY" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]] || { echo "runner bootstrap did not return a valid deploy key" >&2; exit 1; }
 
 echo "==> Preparing agent CT $ACT"
 out=$(ssh "$PVE" "pct push $ACT $REMOTE/bootstrap-agent.sh /root/bootstrap-agent.sh && \
   pct push $ACT $REMOTE/dockerfile-agent-install /root/dockerfile-agent-install && \
-  pct exec $ACT -- env LC_ALL=C.UTF-8 DEPLOY_PUBKEY='$DEPLOY_PUBKEY' INSTALLER=/root/dockerfile-agent-install \
-  KEY_NAMES='$names' bash /root/bootstrap-agent.sh")
+  pct exec $ACT -- env LC_ALL=C.UTF-8 DEPLOY_PUBKEY=$(printf '%q' "$DEPLOY_PUBKEY") INSTALLER=/root/dockerfile-agent-install \
+  KEY_NAMES=$(printf '%q' "$names") bash /root/bootstrap-agent.sh")
 echo "$out" | grep -v '^KEY '
 
 echo "==> Write deploy keys on the watched repositories"
@@ -87,7 +94,9 @@ done
 
 echo "==> Trusting agent host key on runner (read via Proxmox, not over the network)"
 hostkey=$(ssh "$PVE" "pct exec $ACT -- cat /etc/ssh/ssh_host_ed25519_key.pub" | cut -d' ' -f1,2)
-ssh "$PVE" "pct exec $RCT -- runuser -u runner -- sh -c \"grep -v '^$AIP ' ~/.ssh/known_hosts 2>/dev/null > ~/.ssh/kh.tmp; echo '$AIP $hostkey' >> ~/.ssh/kh.tmp; mv ~/.ssh/kh.tmp ~/.ssh/known_hosts\""
+[[ "$hostkey" =~ $hostkey_re ]] || { echo "couldn't read a valid ed25519 agent host key" >&2; exit 1; }
+kh_cmd='IFS= read -r line || exit 1; host=${line%% *}; mkdir -p ~/.ssh && chmod 700 ~/.ssh; touch ~/.ssh/known_hosts; awk -v h="$host" '\''$1 != h'\'' ~/.ssh/known_hosts > ~/.ssh/kh.tmp; printf '\''%s\n'\'' "$line" >> ~/.ssh/kh.tmp; mv ~/.ssh/kh.tmp ~/.ssh/known_hosts; chmod 600 ~/.ssh/known_hosts'
+printf '%s %s\n' "$AIP" "$hostkey" | ssh "$PVE" "pct exec $RCT -- runuser -u runner -- sh -c $(printf '%q' "$kh_cmd")"
 
 echo "==> Setting repo variables AGENT_HOST=$AIP and REPOS"
 "$GH" variable set AGENT_HOST --repo "$REPO" --body "$AIP"

@@ -65,13 +65,23 @@ if [[ -n "${DOCKER_API_ALLOW:-}" || -n "${PORT_ALLOW:-}" ]]; then
     echo "table inet docker_api"          # these two lines make reloading idempotent
     echo "delete table inet docker_api"
     echo "table inet docker_api {"
+    echo "  chain input {"
+    echo "    type filter hook input priority -10; policy accept;"
     if [[ -n "${DOCKER_API_ALLOW:-}" ]]; then
-      echo "  chain input {"
-      echo "    type filter hook input priority -10; policy accept;"
       echo "    tcp dport 2375 ip saddr { ${DOCKER_API_ALLOW//,/, } } accept"
+      echo "    meta nfproto ipv6 tcp dport 2375 drop"
       echo "    tcp dport 2375 drop"
-      echo "  }"
     fi
+    if [[ -n "${PORT_ALLOW:-}" ]]; then
+      IFS=';' read -r -a entries <<<"$PORT_ALLOW"
+      for e in "${entries[@]}"; do
+        port=${e%%=*}; from=${e#*=}
+        echo "    tcp dport $port ip saddr { ${from//,/, } } accept"
+        echo "    meta nfproto ipv6 tcp dport $port drop"
+        echo "    tcp dport $port drop"
+      done
+    fi
+    echo "  }"
     if [[ -n "${PORT_ALLOW:-}" ]]; then
       # Published ports are DNATed to the container, so they're filtered on the forward path by
       # their original destination port. Only new, DNATed connections: replies come from the
