@@ -1,6 +1,7 @@
 import ast
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -281,3 +282,17 @@ def test_deploy_workflow_rejects_newlines_in_values():
     wf = _read(".github/workflows/deploy.yml")
     assert "must not contain newlines" in wf
     assert wf.index("must not contain newlines") < wf.index("printf '%s=%s")
+
+
+def test_agent_deploy_publish_check_allows_udp_and_nothing_else():
+    """PUBLISH is host:container pairs, comma-separated; a pair may be /udp (e.g. a syslog listener)."""
+    script = _read("deploy/docker-host/agent-deploy")
+    check = re.search(r'\[\[ -z "\$PUBLISH" \|\| "\$PUBLISH" =~ (\S+) \]\]', script).group(1)
+
+    def ok(value):
+        return subprocess.run([shutil.which("bash") or "bash", "-c", f'[[ "$1" =~ {check} ]]', "_", value]).returncode == 0
+    for good in ("8780:8080", "8771:8765,8780:8080", "5514:5514/udp", "8771:8765,8780:8080,5514:5514/udp"):
+        assert ok(good), good
+    for bad in ("5514:5514/tcp", "5514:5514/UDP", "0.0.0.0:5514:5514/udp", "5514:5514/udp,", "5514/udp",
+                "8080:8080 --privileged", "8080:8080;id"):
+        assert not ok(bad), bad

@@ -130,7 +130,7 @@ val() { sed -n "s/^$1=//p" "$STAGE/deploy.env" | tail -1; }
 REVISION=$(val REVISION); PUBLISH=$(val PUBLISH); PRIORITY=$(val PRIORITY); KIND=$(val KIND)
 KIND=${KIND:-agent}
 [[ "$REVISION" =~ ^[0-9a-f]{7,40}$ ]] || { echo "bad REVISION" >&2; exit 2; }
-[[ -z "$PUBLISH" || "$PUBLISH" =~ ^[0-9]{2,5}:[0-9]{2,5}(,[0-9]{2,5}:[0-9]{2,5})*$ ]] || { echo "bad PUBLISH" >&2; exit 2; }
+[[ -z "$PUBLISH" || "$PUBLISH" =~ ^[0-9]{2,5}:[0-9]{2,5}(/udp)?(,[0-9]{2,5}:[0-9]{2,5}(/udp)?)*$ ]] || { echo "bad PUBLISH" >&2; exit 2; }
 [[ "$PRIORITY" =~ ^(high|low)-priority$ ]] || { echo "bad PRIORITY" >&2; exit 2; }
 [[ "$KIND" =~ ^(agent|app)$ ]] || { echo "bad KIND" >&2; exit 2; }
 if [[ "$KIND" == "app" && "$STAGE" != /var/lib/agents-staging/* && $LEGACY_STAGE == 0 ]]; then
