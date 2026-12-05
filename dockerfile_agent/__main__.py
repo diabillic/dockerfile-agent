@@ -38,7 +38,7 @@ def main() -> None:
         if not os.path.isfile(cfg.key(repo)):
             log.warning("No deploy key for %s at %s (run deploy/provision.sh)", repo, cfg.key(repo))
     git = Git(os.path.join(os.path.dirname(cfg.state_path), "github_known_hosts"))
-    git.pin_github_host_keys()
+    git.pin_github_host_keys([cfg.git_host_key] if cfg.git_host_key else [])
     agent = Agent(cfg, git, State(cfg.state_path), Outbox(cfg.notify_urls))
     log.info("Starting: repos=%s public=%s poll=%ss grace=%smin base=%s tz=%s", ",".join(cfg.repos), cfg.watch_public,
              cfg.poll_seconds, cfg.public_grace_minutes, cfg.base_image, cfg.timezone)

@@ -1,12 +1,12 @@
 # dockerfile-agent
 
 Keeps a generated `Dockerfile` (and `.dockerignore`) in every agent repository, current with
-whatever is pushed. It watches each private repository and its `-public` copy, and acts within a
-minute of a change.
+whatever is pushed. It watches each private repository (on GitHub, or a Gitea server with
+`GIT_SSH_URL`) and its public copy on GitHub, and acts within a minute of a change.
 
 ## What it does
 
-Every `POLL_SECONDS` (default 60) it asks GitHub for the head of each watched branch with
+Every `POLL_SECONDS` (default 60) it asks the server for the head of each watched branch with
 `git ls-remote`. That's cheap and needs no inbound webhook. When a head moved:
 
 | Change in | What happens |
@@ -42,7 +42,7 @@ health check by adding the file and its beats.
 Code changes reach the image through `COPY <package>/`, so they don't change the Dockerfile.
 Output is deterministic: the same inputs produce the same bytes, so nothing is committed unless
 something relevant changed. Each Dockerfile's header shows how to build and run it. In the
-`-public` copies, CI builds the image on every push to prove it still builds.
+public copies, CI builds the image on every push to prove it still builds.
 
 A repository without a `deploy/lxc/*-install` unit isn't an agent; it's reported once and skipped.
 Preview the output for a local checkout with `python -m dockerfile_agent --render <path>`.
@@ -120,11 +120,13 @@ Actions**; the deploy job stops with a clear error if a required one is missing.
 | variable | `AGENT_HOST` | **yes** | IP or hostname of the agent LXC. `provision.sh` sets it. |
 | variable | `REPOS` | **yes** | Private repositories to keep a Dockerfile in, comma separated, e.g. `me/agent-a,me/agent-b`. `provision.sh` sets it. |
 | secret | `NOTIFY_URLS` | recommended | [Apprise](https://github.com/caronc/apprise/wiki) URL(s). A Discord webhook (`https://discord.com/api/webhooks/<id>/<token>`) gets formatted embeds. |
-| secret | `PUBLIC_DEPLOY_KEY` | for the public copy | Private half of a write deploy key on `<repo>-public`, used by the `sync-public` job. |
+| secret | `PUBLIC_DEPLOY_KEY` | for the public copy | Private half of a write deploy key on the public copy, used to publish to it. |
+| variable | `PUBLIC_OWNER` | for public checks | The GitHub owner of the public copies: `<PUBLIC_OWNER>/<name>`. Empty: public copies aren't checked. |
+| variable | `GIT_SSH_URL`, `GIT_HOST_KEY` | for a Gitea server | Where the private repositories live, with `{repo}` for `owner/name` (e.g. `ssh://git@gitea.example:2222/{repo}.git`), and that server's `known_hosts` line (`[gitea.example]:2222 ssh-ed25519 AAAA...`). Default: GitHub. |
 | variable | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | optional | Author of the agent's commits. Default `Dockerfile agent` / `dockerfile-agent@localhost`. |
 | variable | `BASE_IMAGE` | optional | Default `python:3.13-slim-trixie` (Python 3.13, as on the Debian 13 LXCs). |
 | variable | `TIMEZONE` | optional | The images' clock (`TZ`, with `tzdata`), an IANA zone such as `America/New_York`. Default `UTC`. Changing it regenerates every Dockerfile. |
-| variable | `POLL_SECONDS`, `PUBLIC_GRACE_MINUTES`, `WATCH_PUBLIC`, `PUBLIC_SUFFIX`, `BRANCH` | optional | Defaults `60`, `20`, `true`, `-public`, `main`. |
+| variable | `POLL_SECONDS`, `PUBLIC_GRACE_MINUTES`, `WATCH_PUBLIC`, `BRANCH` | optional | Defaults `60`, `20`, `true`, `main`. |
 | variable | `PRIVATE_ONLY` | optional | Repositories from `REPOS` that have no public copy, comma separated: their public copy isn't checked. |
 
 ## Operating

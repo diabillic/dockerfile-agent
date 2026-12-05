@@ -28,7 +28,7 @@ REMOTE=/root/dockerfile-agent-provision
 read -r -a repo_list <<<"${REPOS//,/ }"
 names=""
 for r in "${repo_list[@]}"; do
-  [[ "$r" == */* && "$r" != *-public ]] || { echo "REPOS entries must be private owner/name, got $r" >&2; exit 1; }
+  [[ "$r" == */* ]] || { echo "REPOS entries must be private owner/name, got $r" >&2; exit 1; }
   names+="${r#*/} "
 done
 

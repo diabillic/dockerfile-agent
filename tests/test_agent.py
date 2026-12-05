@@ -210,8 +210,8 @@ def test_public_copy_checked_for_drift_after_a_grace_period(tmp_path):
         git("clone", "-q", str(bare), str(src), cwd=tmp_path)
         shutil.copytree(src, w, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
 
-    pub = remote_with(tmp_path, "me/demo-public", mirror)
-    agent.cfg.watch_public = True
+    pub = remote_with(tmp_path, "pub/demo", mirror)  # the public copy: same name, public owner
+    agent.cfg.watch_public, agent.cfg.public_owner = True, "pub"
     sent = len(out.sent)
     agent.cycle()
     assert agent.state["public"] == {} and len(out.sent) == sent  # consistent
@@ -219,7 +219,7 @@ def test_public_copy_checked_for_drift_after_a_grace_period(tmp_path):
     push_change(tmp_path, pub, lambda w: (w / "deploy" / "lxc" / "bootstrap-agent.sh").write_text(
         "apt-get install -y -qq git\n", newline="\n"))  # someone edits the public copy directly
     agent.cycle()
-    entry = agent.state["public"]["me/demo-public"]
+    entry = agent.state["public"]["pub/demo"]
     assert len(entry["problems"]) == 2 and not entry["alerted"] and len(out.sent) == sent  # still in grace
     now[0] += 20 * 60
     agent.cycle()
@@ -228,8 +228,17 @@ def test_public_copy_checked_for_drift_after_a_grace_period(tmp_path):
     assert "overwritten by the next sync" in out.sent[-1].markdown()
 
 
+def test_no_public_owner_means_no_public_checks(tmp_path):
+    remote_with(tmp_path, "me/demo", make_agent_repo)
+    agent, out = make_agent(tmp_path)
+    agent.cfg.watch_public, agent.cfg.public_owner = True, ""
+    for _ in range(ERROR_AFTER + 1):
+        agent.cycle()
+    assert agent.state["errors"] == {} and agent.state["public"] == {}
+
+
 def test_private_only_repo_has_no_public_copy_checked(tmp_path):
-    remote_with(tmp_path, "me/demo", make_agent_repo)  # and no me/demo-public at all
+    remote_with(tmp_path, "me/demo", make_agent_repo)  # and no public copy at all
     agent, out = make_agent(tmp_path)
     agent.cfg.private_only = ["me/demo"]
     for _ in range(ERROR_AFTER + 1):
@@ -255,24 +264,38 @@ def test_errors_are_reported_once_after_repeated_failures_then_recovery(tmp_path
 def test_config_requires_private_repos(monkeypatch):
     monkeypatch.setenv("REPOS", "me/a, me/b")
     cfg = Config.from_env()
-    assert cfg.repos == ["me/a", "me/b"] and cfg.public("me/a") == "me/a-public" and cfg.key("me/a").endswith("a")
+    assert cfg.repos == ["me/a", "me/b"] and cfg.key("me/a").endswith("a")
+    assert cfg.public("me/a") is None and cfg.ssh_url == "git@github.com:{repo}.git" and cfg.git_host_key == ""
+    monkeypatch.setenv("PUBLIC_OWNER", "pub")
+    monkeypatch.setenv("GIT_SSH_URL", "ssh://git@192.0.2.5:2222/{repo}.git")
+    monkeypatch.setenv("GIT_HOST_KEY", "[192.0.2.5]:2222 ssh-ed25519 AAAA")
+    cfg = Config.from_env()
+    assert cfg.public("me/a") == "pub/a" and cfg.ssh_url == "ssh://git@192.0.2.5:2222/{repo}.git"
+    assert cfg.git_host_key == "[192.0.2.5]:2222 ssh-ed25519 AAAA"
+    monkeypatch.setenv("REPOS", "me/a-copy")  # any name will do
+    assert Config.from_env().repos == ["me/a-copy"]
+    monkeypatch.setenv("GIT_SSH_URL", "ssh://git@192.0.2.5/no-placeholder.git")
+    with pytest.raises(SystemExit):
+        Config.from_env()
+    monkeypatch.delenv("GIT_SSH_URL")
     monkeypatch.setenv("TIMEZONE", "America/New_York")
     assert Config.from_env().timezone == "America/New_York"
     monkeypatch.setenv("TIMEZONE", "EST5EDT/Nowhere")
     with pytest.raises(SystemExit):
         Config.from_env()
     monkeypatch.delenv("TIMEZONE")
-    for bad in ("", "me/a-public", "nope"):
+    for bad in ("", "nope", "me/a/b"):
         monkeypatch.setenv("REPOS", bad)
         with pytest.raises(SystemExit):
             Config.from_env()
 
 
-@pytest.mark.parametrize("workflow", [".github/workflows/deploy.yml"])
-def test_deploy_renders_every_setting_it_is_given(workflow):
-    path = pathlib.Path(__file__).resolve().parent.parent / workflow
-    if not path.exists():
-        pytest.skip("workflow not present")
+DEPLOY_WORKFLOWS = sorted(p for p in (pathlib.Path(__file__).resolve().parent.parent).rglob("deploy.yml")
+                 if p.parent.name == "workflows" and not {".venv", ".git"} & set(p.parts))
+
+
+@pytest.mark.parametrize("path", DEPLOY_WORKFLOWS, ids=lambda p: p.as_posix())
+def test_deploy_renders_every_setting_it_is_given(path):
     wf = path.read_text(encoding="utf-8")
     step = wf.split("- name: Render agent.env", 1)[1].split("- name:", 1)[0]
     env_block, run_block = step.split("run: |", 1)

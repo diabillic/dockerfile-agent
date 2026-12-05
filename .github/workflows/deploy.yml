@@ -55,7 +55,9 @@ jobs:
         env:
           REPOS: ${{ vars.REPOS }}
           BRANCH: ${{ vars.BRANCH }}
-          PUBLIC_SUFFIX: ${{ vars.PUBLIC_SUFFIX }}
+          PUBLIC_OWNER: ${{ vars.PUBLIC_OWNER }}
+          GIT_SSH_URL: ${{ vars.GIT_SSH_URL }}
+          GIT_HOST_KEY: ${{ vars.GIT_HOST_KEY }}
           WATCH_PUBLIC: ${{ vars.WATCH_PUBLIC }}
           PRIVATE_ONLY: ${{ vars.PRIVATE_ONLY }}
           POLL_SECONDS: ${{ vars.POLL_SECONDS }}
@@ -73,7 +75,7 @@ jobs:
           mkdir -p stage/context
           cp -r dockerfile_agent requirements.txt Dockerfile .dockerignore stage/context/
           (umask 077; : > stage/agent.env)
-          for v in REPOS BRANCH PUBLIC_SUFFIX WATCH_PUBLIC PRIVATE_ONLY POLL_SECONDS PUBLIC_GRACE_MINUTES BASE_IMAGE TIMEZONE \
+          for v in REPOS BRANCH PUBLIC_OWNER GIT_SSH_URL GIT_HOST_KEY WATCH_PUBLIC PRIVATE_ONLY POLL_SECONDS PUBLIC_GRACE_MINUTES BASE_IMAGE TIMEZONE \
                    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL NOTIFY_URLS; do
             if [ -n "${!v}" ]; then printf '%s=%s\n' "$v" "${!v}" >> stage/agent.env; fi
           done

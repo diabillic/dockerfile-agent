@@ -26,7 +26,8 @@ class Git:
     def __init__(self, known_hosts: str):
         self.known_hosts = known_hosts
 
-    def pin_github_host_keys(self) -> None:
+    def pin_github_host_keys(self, extra: list[str] = ()) -> None:
+        """GitHub's SSH host keys (its API), plus `extra` known_hosts lines for the private repos' server."""
         path = Path(self.known_hosts)
         keys = None
         for attempt in range(3):
@@ -36,13 +37,21 @@ class Git:
             except Exception as e:
                 if path.is_file() and path.stat().st_size:
                     log.warning("GitHub host keys unavailable (%s); reusing %s", e, path)
+                    have = path.read_text(encoding="utf-8").splitlines()
+                    missing = [line for line in extra if line not in have]
+                    if missing:
+                        self._write(path, have + missing)
                     return
                 if attempt == 2:
                     raise
                 time.sleep(2 ** attempt)
+        self._write(path, [f"github.com {k}" for k in keys] + list(extra))
+
+    @staticmethod
+    def _write(path: Path, lines: list[str]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text("".join(f"github.com {k}\n" for k in keys), encoding="utf-8")
+        tmp.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
         os.replace(tmp, path)
 
     def run(self, *args: str, cwd: str | None = None, key: str | None = None, timeout: int = 180) -> str:

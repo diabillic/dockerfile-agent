@@ -36,7 +36,7 @@ def _list(name: str) -> list[str]:
 class Config:
     repos: list[str]  # private owner/name repositories that run an agent; each gets a Dockerfile
     branch: str = "main"
-    public_suffix: str = "-public"  # each repo's public copy, watched for direct changes
+    public_owner: str = ""  # the public copies are <public_owner>/<name> on GitHub; empty: none watched
     watch_public: bool = True
     private_only: list[str] = field(default_factory=list)  # repos without a public copy: not checked
     poll_seconds: int = 60
@@ -49,20 +49,24 @@ class Config:
     work_dir: str = "/var/lib/dockerfile-agent/work"
     state_path: str = "/var/lib/dockerfile-agent/state.json"
     notify_urls: list[str] = field(default_factory=list)
-    ssh_url: str = "git@github.com:{repo}.git"
+    ssh_url: str = "git@github.com:{repo}.git"  # the private repos (e.g. ssh://git@<gitea>:2222/{repo}.git)
+    git_host_key: str = ""  # their server's known_hosts line, when it isn't GitHub
     https_url: str = "https://github.com/{repo}.git"
 
     @classmethod
     def from_env(cls) -> "Config":
         repos = _list("REPOS")
-        bad = [r for r in repos if r.count("/") != 1 or r.endswith(cls.public_suffix)]
+        bad = [r for r in repos if r.count("/") != 1]
         if not repos or bad:
             raise SystemExit("REPOS must list the private owner/name repositories, e.g. me/agent-a,me/agent-b"
                              + (f" (bad: {', '.join(bad)})" if bad else ""))
+        ssh_url = os.environ.get("GIT_SSH_URL", "").strip() or cls.ssh_url
+        if "{repo}" not in ssh_url:
+            raise SystemExit("GIT_SSH_URL must contain {repo}, e.g. ssh://git@gitea.example:2222/{repo}.git")
         return cls(
             repos=repos,
             branch=os.environ.get("BRANCH", "").strip() or "main",
-            public_suffix=os.environ.get("PUBLIC_SUFFIX", "").strip() or "-public",
+            public_owner=os.environ.get("PUBLIC_OWNER", "").strip(),
             watch_public=_bool("WATCH_PUBLIC", True),
             private_only=_list("PRIVATE_ONLY"),
             poll_seconds=max(15, _int("POLL_SECONDS", 60)),
@@ -75,10 +79,12 @@ class Config:
             work_dir=os.environ.get("WORK_DIR", "").strip() or cls.work_dir,
             state_path=os.environ.get("STATE_PATH", "").strip() or cls.state_path,
             notify_urls=_list("NOTIFY_URLS"),
+            ssh_url=ssh_url,
+            git_host_key=os.environ.get("GIT_HOST_KEY", "").strip(),
         )
 
-    def public(self, repo: str) -> str:
-        return repo + self.public_suffix
+    def public(self, repo: str) -> str | None:
+        return f"{self.public_owner}/{repo.split('/')[1]}" if self.public_owner else None
 
     def key(self, repo: str) -> str:
         return os.path.join(self.keys_dir, repo.split("/")[1])

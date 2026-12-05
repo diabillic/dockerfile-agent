@@ -277,6 +277,16 @@ def test_pin_github_host_keys_reuses_existing_file(tmp_path, monkeypatch):
     assert len(calls) == 3 and kh.read_text(encoding="utf-8") == "github.com ssh-ed25519 BBBB\n"
     assert not (tmp_path / "known_hosts.tmp").exists()
 
+    # The private repos' server (Gitea) is pinned beside GitHub, also when GitHub's list is unavailable
+    extra = "[192.0.2.5]:2222 ssh-ed25519 CCCC"
+    gitops.Git(str(kh)).pin_github_host_keys([extra])
+    assert kh.read_text(encoding="utf-8") == f"github.com ssh-ed25519 BBBB\n{extra}\n"
+    monkeypatch.setattr(gitops.requests, "get", boom)
+    kh.write_text("github.com ssh-ed25519 AAAA\n", encoding="utf-8")
+    gitops.Git(str(kh)).pin_github_host_keys([extra])
+    gitops.Git(str(kh)).pin_github_host_keys([extra])
+    assert kh.read_text(encoding="utf-8") == f"github.com ssh-ed25519 AAAA\n{extra}\n"
+
 
 def test_deploy_workflow_rejects_newlines_in_values():
     wf = _read(".github/workflows/deploy.yml")
