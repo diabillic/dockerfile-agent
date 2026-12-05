@@ -77,6 +77,7 @@ jobs:
           (umask 077; : > stage/agent.env)
           for v in REPOS BRANCH PUBLIC_OWNER GIT_SSH_URL GIT_HOST_KEY WATCH_PUBLIC PRIVATE_ONLY POLL_SECONDS PUBLIC_GRACE_MINUTES BASE_IMAGE TIMEZONE \
                    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL NOTIFY_URLS; do
+            case "${!v}" in *$'\n'*) echo "::error::$v must not contain newlines"; exit 1;; esac
             if [ -n "${!v}" ]; then printf '%s=%s\n' "$v" "${!v}" >> stage/agent.env; fi
           done
           publish=""

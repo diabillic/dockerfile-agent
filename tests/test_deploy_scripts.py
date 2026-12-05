@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
 
@@ -288,8 +290,13 @@ def test_pin_github_host_keys_reuses_existing_file(tmp_path, monkeypatch):
     assert kh.read_text(encoding="utf-8") == f"github.com ssh-ed25519 AAAA\n{extra}\n"
 
 
-def test_deploy_workflow_rejects_newlines_in_values():
-    wf = _read(".github/workflows/deploy.yml")
+DEPLOY_WORKFLOWS = sorted(p.relative_to(ROOT).as_posix() for p in ROOT.rglob("deploy.yml")
+                          if p.parent.name == "workflows" and not {".venv", ".git"} & set(p.parts))
+
+
+@pytest.mark.parametrize("workflow", DEPLOY_WORKFLOWS)
+def test_deploy_workflow_rejects_newlines_in_values(workflow):
+    wf = _read(workflow)
     assert "must not contain newlines" in wf
     assert wf.index("must not contain newlines") < wf.index("printf '%s=%s")
 
