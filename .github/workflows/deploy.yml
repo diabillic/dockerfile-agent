@@ -53,6 +53,8 @@ jobs:
 
       - name: Render agent.env
         env:
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
+          ALERT_TOKEN: ${{ secrets.ALERT_TOKEN }}
           REPOS: ${{ vars.REPOS }}
           BRANCH: ${{ vars.BRANCH }}
           PUBLIC_OWNER: ${{ vars.PUBLIC_OWNER }}
@@ -75,7 +77,7 @@ jobs:
           mkdir -p stage/context
           cp -r dockerfile_agent requirements.txt Dockerfile .dockerignore stage/context/
           (umask 077; : > stage/agent.env)
-          for v in REPOS BRANCH PUBLIC_OWNER GIT_SSH_URL GIT_HOST_KEY WATCH_PUBLIC PRIVATE_ONLY POLL_SECONDS PUBLIC_GRACE_MINUTES BASE_IMAGE TIMEZONE \
+          for v in ALERT_RELAY_URL ALERT_TOKEN REPOS BRANCH PUBLIC_OWNER GIT_SSH_URL GIT_HOST_KEY WATCH_PUBLIC PRIVATE_ONLY POLL_SECONDS PUBLIC_GRACE_MINUTES BASE_IMAGE TIMEZONE \
                    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL NOTIFY_URLS; do
             case "${!v}" in *$'\n'*) echo "::error::$v must not contain newlines"; exit 1;; esac
             if [ -n "${!v}" ]; then printf '%s=%s\n' "$v" "${!v}" >> stage/agent.env; fi
