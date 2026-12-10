@@ -57,7 +57,7 @@ ROOT_STAGE=/var/lib/agents-staging/$NAME
 DEPLOY_STAGE=/home/deploy/staging/$NAME
 WORK=""
 LEGACY_STAGE=0
-cleanup() { [[ -n "$WORK" ]] && rm -rf "$WORK"; }
+cleanup() { if [[ -n "$WORK" ]]; then rm -rf "$WORK"; fi; }  # never a failing last command: set -e would make exit 0 exit 1
 trap cleanup EXIT
 
 if [[ -z "${SUDO_USER:-}" && -d "$ROOT_STAGE" && ! -L "$ROOT_STAGE" ]]; then

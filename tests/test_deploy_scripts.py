@@ -313,3 +313,20 @@ def test_agent_deploy_publish_check_allows_udp_and_nothing_else():
     for bad in ("5514:5514/tcp", "5514:5514/UDP", "0.0.0.0:5514:5514/udp", "5514:5514/udp,", "5514/udp",
                 "8080:8080 --privileged", "8080:8080;id"):
         assert not ok(bad), bad
+
+
+def test_agent_deploy_cleanup_keeps_a_successful_exit_code():
+    """Root-managed apps deploy without a WORK copy: the EXIT trap must not turn exit 0 into 1
+    (set -e treats a false `[[ -n "" ]] && ...` in the trap as a failure)."""
+    import shutil
+    import subprocess
+
+    import pytest
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    script = _read("deploy/docker-host/agent-deploy")
+    cleanup = next(line for line in script.splitlines() if line.startswith("cleanup()"))
+    for work in ("", "/nonexistent-agent-deploy-work"):
+        prog = f"set -euo pipefail\nWORK='{work}'\n{cleanup}\ntrap cleanup EXIT\nexit 0\n"
+        assert subprocess.run([bash, "-c", prog]).returncode == 0, f"WORK={work!r}"
