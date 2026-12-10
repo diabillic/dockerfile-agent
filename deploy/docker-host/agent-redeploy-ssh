@@ -1,9 +1,13 @@
 #!/bin/sh
-# Forced command for the janitor's key in deploy's authorized_keys (command="...",restrict): it may
-# start a rebuild of every agent, read the last one's status, or list the containers, and nothing else.
-case "$SSH_ORIGINAL_COMMAND" in
-  redeploy-start) exec sudo -n /usr/local/sbin/agent-redeploy start ;;
-  redeploy-status) exec sudo -n /usr/local/sbin/agent-redeploy status ;;
-  containers) exec sudo -n /usr/local/sbin/agent-redeploy list ;;
+# Forced command for an agent's key in deploy's authorized_keys (command="... ROLE",restrict). The role
+# says what that key may ask for, and nothing else:
+#   redeploy  start a rebuild of every agent, or read the last one's status (the patching agent)
+#   list      list the containers (the janitor's Uptime Kuma sync)
+#   (none)    all three, for a key line written before roles existed
+role=${1:-all}
+case "$role:$SSH_ORIGINAL_COMMAND" in
+  redeploy:redeploy-start|all:redeploy-start) exec sudo -n /usr/local/sbin/agent-redeploy start ;;
+  redeploy:redeploy-status|all:redeploy-status) exec sudo -n /usr/local/sbin/agent-redeploy status ;;
+  list:containers|all:containers) exec sudo -n /usr/local/sbin/agent-redeploy list ;;
   *) echo '{"error": "unknown request"}'; exit 1 ;;
 esac

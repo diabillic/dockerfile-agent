@@ -156,8 +156,8 @@ id deploy >/dev/null 2>&1 || useradd --create-home --shell /bin/bash deploy
 install -d -m 700 -o deploy -g deploy /home/deploy/.ssh /home/deploy/staging
 keys=$(mktemp)
 cat "$RUNNER_KEYS" > "$keys"
-if ! grep -q 'agent-redeploy-ssh' "$RUNNER_KEYS"; then  # keep the janitor's line across re-runs
-  grep -s 'command="/usr/local/sbin/agent-redeploy-ssh"' /home/deploy/.ssh/authorized_keys >> "$keys" || true
+if ! grep -q 'agent-redeploy-ssh' "$RUNNER_KEYS"; then  # keep the agents' lines (any role) across re-runs
+  grep -s 'command="/usr/local/sbin/agent-redeploy-ssh' /home/deploy/.ssh/authorized_keys >> "$keys" || true
 fi
 install -m 600 -o deploy -g deploy "$keys" /home/deploy/.ssh/authorized_keys
 rm -f "$keys"
