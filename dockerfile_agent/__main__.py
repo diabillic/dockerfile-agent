@@ -20,6 +20,19 @@ log = logging.getLogger("dockerfile_agent")
 CYCLE_GRACE = 15 * 60  # longest a cycle (fetching, rendering and pushing every repo) should take
 
 
+def _health_port() -> int:
+    raw = os.environ.get("HEALTH_PORT", "").strip()
+    if not raw:
+        return 8765
+    try:
+        port = int(raw)
+    except ValueError:
+        raise SystemExit(f"HEALTH_PORT must be an integer between 0 and 65535, got {raw!r}") from None
+    if not 0 <= port <= 65535:
+        raise SystemExit(f"HEALTH_PORT must be between 0 and 65535, got {port}")
+    return port
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="dockerfile_agent")
     ap.add_argument("--once", action="store_true", help="run one cycle and exit")
@@ -34,6 +47,7 @@ def main() -> None:
         return
 
     cfg = Config.from_env()
+    health_port = _health_port()
     for repo in cfg.repos:
         if not os.path.isfile(cfg.key(repo)):
             log.warning("No deploy key for %s at %s (run deploy/provision.sh)", repo, cfg.key(repo))
@@ -43,6 +57,9 @@ def main() -> None:
     log.info("Starting: repos=%s public=%s poll=%ss grace=%smin base=%s tz=%s", ",".join(cfg.repos), cfg.watch_public,
              cfg.poll_seconds, cfg.public_grace_minutes, cfg.base_image, cfg.timezone)
     health.reset()
+    health.beat("repo watch", cfg.poll_seconds + CYCLE_GRACE)
+    if not args.once and health_port > 0:
+        health.serve(port=health_port, name="dockerfile-agent")
     while True:
         health.beat("repo watch", cfg.poll_seconds + CYCLE_GRACE)
         try:

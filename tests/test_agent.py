@@ -152,6 +152,162 @@ def test_health_fails_when_a_loop_is_overdue_or_an_endpoint_is_down(tmp_path, mo
     assert len(problems) == 1 and problems[0].startswith("bus: ")
 
 
+def test_health_status_payload_reports_200_and_503(tmp_path, monkeypatch):
+    from dockerfile_agent import health
+
+    monkeypatch.setenv("HEALTH_DIR", str(tmp_path / "health"))
+    code, body = health.status_payload("demo-agent")
+    assert code == 503
+    assert body == {"ok": False, "agent": "demo-agent", "problems": ["nothing has checked in yet"], "checks": []}
+
+    health.beat("repo watch", 60)
+    code, body = health.status_payload("demo-agent")
+    assert code == 200
+    assert body["ok"] is True
+    assert body["agent"] == "demo-agent"
+    assert body["problems"] == []
+    assert len(body["checks"]) == 1 and body["checks"][0].startswith("repo watch ran")
+
+    health.beat("slow", -5)
+    code, body = health.status_payload("demo-agent")
+    assert code == 503
+    assert body["ok"] is False
+    assert len(body["problems"]) == 1 and body["problems"][0].startswith("slow: overdue by 5s")
+
+
+def test_health_serve_responds_to_get_health_and_404(tmp_path, monkeypatch):
+    import io
+    import json
+    from dockerfile_agent import health
+
+    class _KeepBytesIO(io.BytesIO):
+        def close(self):
+            self.flush()
+
+    class _FakeSocket:
+        def __init__(self, raw_request: bytes):
+            self.rfile = io.BytesIO(raw_request)
+            self.wfile = _KeepBytesIO()
+
+        def settimeout(self, _timeout):
+            pass
+
+        def makefile(self, mode, _bufsize=-1):
+            return self.rfile if "r" in mode else self.wfile
+
+        def sendall(self, data):
+            self.wfile.write(data)
+
+    def dispatch(srv, path: str, method: str = "GET") -> tuple[int, dict[str, str], bytes]:
+        sock = _FakeSocket(f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+        srv.RequestHandlerClass(sock, ("127.0.0.1", 12345), srv)
+        head, body = sock.wfile.getvalue().split(b"\r\n\r\n", 1)
+        lines = head.decode("ascii").split("\r\n")
+        status = int(lines[0].split()[1])
+        headers = {k.lower(): v for k, _, v in (ln.partition(": ") for ln in lines[1:])}
+        return status, headers, body
+
+    monkeypatch.setenv("HEALTH_DIR", str(tmp_path / "health"))
+    srv = health.serve(host="127.0.0.1", port=0, name="demo-agent")
+    try:
+        assert srv.allow_reuse_address is True
+        assert srv.daemon_threads is True
+        assert srv.server_address[1] > 0
+
+        status, headers, raw = dispatch(srv, "/health")
+        payload = json.loads(raw.decode("utf-8"))
+        assert status == 503
+        assert headers["content-type"] == "application/json"
+        assert payload["ok"] is False and payload["agent"] == "demo-agent"
+
+        status, headers, raw = dispatch(srv, "/health", method="HEAD")
+        assert status == 503 and raw == b"" and int(headers["content-length"]) > 0
+
+        health.beat("main", 60)
+        status, headers, raw = dispatch(srv, "/health")
+        payload = json.loads(raw.decode("utf-8"))
+        assert status == 200
+        assert payload["ok"] is True and payload["agent"] == "demo-agent"
+        assert payload["problems"] == [] and len(payload["checks"]) == 1
+
+        status, headers, raw = dispatch(srv, "/health", method="HEAD")
+        assert status == 200 and raw == b"" and int(headers["content-length"]) > 0
+
+        status, _, raw = dispatch(srv, "/health?x=1")
+        assert status == 200 and json.loads(raw.decode("utf-8"))["ok"] is True
+
+        status, _, raw = dispatch(srv, "/missing")
+        assert status == 404 and json.loads(raw.decode("utf-8")) == {"error": "not found"}
+
+        status, _, raw = dispatch(srv, "/missing", method="HEAD")
+        assert status == 404 and raw == b""
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_main_starts_health_server_unless_once_or_disabled(tmp_path, monkeypatch):
+    import sys
+    from dockerfile_agent import __main__ as main_mod, health
+
+    monkeypatch.setenv("REPOS", "me/demo")
+    monkeypatch.setenv("STATE_PATH", str(tmp_path / "state.json"))
+    monkeypatch.setenv("KEYS_DIR", str(tmp_path / "keys"))
+    monkeypatch.setenv("WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setenv("HEALTH_DIR", str(tmp_path / "health"))
+
+    class StopLoop(BaseException):
+        pass
+
+    events = []
+    orig_beat = health.beat
+    monkeypatch.setattr(health, "beat", lambda loop, within: events.append(("beat", loop)) or orig_beat(loop, within))
+    monkeypatch.setattr(health, "serve", lambda **kw: events.append(("serve", kw)))
+    monkeypatch.setattr(main_mod.Git, "pin_github_host_keys", lambda self, extra=None: None)
+    monkeypatch.setattr(main_mod.Agent, "cycle", lambda self: None)
+
+    # Normal daemon startup with default HEALTH_PORT=8765 beats before serving.
+    monkeypatch.delenv("HEALTH_PORT", raising=False)
+    monkeypatch.setattr(main_mod.time, "sleep", lambda s: (_ for _ in ()).throw(StopLoop()))
+    monkeypatch.setattr(sys, "argv", ["dockerfile_agent"])
+    with pytest.raises(StopLoop):
+        main_mod.main()
+    assert events[:2] == [("beat", "repo watch"), ("serve", {"port": 8765, "name": "dockerfile-agent"})]
+
+    # Whitespace/empty HEALTH_PORT defaults cleanly; custom HEALTH_PORT parses cleanly.
+    events.clear()
+    monkeypatch.setenv("HEALTH_PORT", "   ")
+    with pytest.raises(StopLoop):
+        main_mod.main()
+    assert [e for e in events if e[0] == "serve"] == [("serve", {"port": 8765, "name": "dockerfile-agent"})]
+
+    events.clear()
+    monkeypatch.setenv("HEALTH_PORT", " 9123 ")
+    with pytest.raises(StopLoop):
+        main_mod.main()
+    assert [e for e in events if e[0] == "serve"] == [("serve", {"port": 9123, "name": "dockerfile-agent"})]
+
+    # HEALTH_PORT=0 disables the server.
+    events.clear()
+    monkeypatch.setenv("HEALTH_PORT", "0")
+    with pytest.raises(StopLoop):
+        main_mod.main()
+    assert [e for e in events if e[0] == "serve"] == []
+
+    # --once does not start the server even when HEALTH_PORT > 0.
+    events.clear()
+    monkeypatch.setenv("HEALTH_PORT", "8765")
+    monkeypatch.setattr(sys, "argv", ["dockerfile_agent", "--once"])
+    main_mod.main()
+    assert [e for e in events if e[0] == "serve"] == []
+
+    # Invalid HEALTH_PORT values fail cleanly with SystemExit.
+    for bad in ("abc", "-1", "65536"):
+        monkeypatch.setenv("HEALTH_PORT", bad)
+        with pytest.raises(SystemExit):
+            main_mod.main()
+
+
 def test_repo_without_an_agent_unit_is_not_an_agent(tmp_path):
     (tmp_path / "README.md").write_text("hi")
     with pytest.raises(NotAnAgent):

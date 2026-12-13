@@ -14,8 +14,10 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 log = logging.getLogger(__name__)
 PACKAGE = (__package__ or "agent").split(".")[0]
@@ -85,6 +87,53 @@ def check(timeout: float = 5) -> tuple[list[str], list[str]]:
     if not entries:
         problems.append("nothing has checked in yet")
     return problems, fine
+
+
+def status_payload(name: str = PACKAGE) -> tuple[int, dict]:
+    """Return (http_status, body) for GET /health based on current loop and endpoint checks."""
+    problems, fine = check()
+    return (503 if problems else 200, {"ok": not problems, "agent": name, "problems": problems, "checks": fine})
+
+
+def serve(host: str = "0.0.0.0", port: int = 8765, name: str = PACKAGE) -> ThreadingHTTPServer:
+    """Serve GET /health on a daemon thread; returns the server (call .shutdown() to stop)."""
+
+    class _Server(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = 30
+
+        def log_message(self, fmt, *args):
+            log.debug("health %s - " + fmt, self.address_string(), *args)
+
+        def _send(self, status: int, body: dict, include_body: bool = True) -> None:
+            data = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if include_body:
+                self.wfile.write(data)
+
+        def _handle(self, include_body: bool) -> None:
+            if self.path.split("?", 1)[0] == "/health":
+                status, body = status_payload(name)
+                return self._send(status, body, include_body=include_body)
+            return self._send(404, {"error": "not found"}, include_body=include_body)
+
+        def do_GET(self):
+            self._handle(include_body=True)
+
+        def do_HEAD(self):
+            self._handle(include_body=False)
+
+    server = _Server((host, port), Handler)
+    threading.Thread(target=server.serve_forever, name=f"{name}-health", daemon=True).start()
+    log.info("Health endpoint listening on %s:%s/health", host, server.server_address[1])
+    return server
 
 
 def main() -> None:
