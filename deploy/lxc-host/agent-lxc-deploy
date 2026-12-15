@@ -7,10 +7,6 @@
 # /etc/agents/<name>.lxc, restarts the service, and rolls back to the previous release if the
 # service doesn't stay up.
 #
-# KIND=binary in the .lxc (absent = python) deploys a compiled agent instead: staging holds
-# context/bin/<name> (a static ELF, at most 64 MiB), installed as /opt/<name>/releases/<REVISION>/<name>
-# behind the /opt/<name>/current symlink; no venv, no requirements.txt, /opt/<name>/app untouched.
-#
 # `deploy` writes the staging directory, so nothing in it is trusted: the package name, user,
 # state directory, extra environment, health check URL, and exec args come only from
 # /etc/agents/<name>.lxc (written by root during LXC provisioning), never from staged files, apart
@@ -28,7 +24,6 @@ META="/etc/agents/$NAME.lxc"
   || { echo "missing or untrusted metadata: $META" >&2; exit 2; }
 
 PACKAGE=""
-KIND=python
 STATE_DIR="/var/lib/$NAME"
 SVC_USER="$NAME"
 HEALTH_URL=""
@@ -39,7 +34,6 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   case "$line" in
     ""|"#"*) continue ;;
     PACKAGE=*) PACKAGE=${line#PACKAGE=} ;;
-    KIND=*) KIND=${line#KIND=} ;;
     STATE_DIR=*) STATE_DIR=${line#STATE_DIR=} ;;
     USER=*) SVC_USER=${line#USER=} ;;
     HEALTH_URL=*) HEALTH_URL=${line#HEALTH_URL=} ;;
@@ -60,12 +54,8 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   esac
 done < "$META"
 
-[[ "$KIND" == python || "$KIND" == binary ]] \
-  || { echo "bad KIND in $META: $KIND" >&2; exit 2; }
-if [[ $KIND == python ]]; then
-  [[ "$PACKAGE" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$ ]] \
-    || { echo "bad or missing PACKAGE in $META" >&2; exit 2; }
-fi
+[[ "$PACKAGE" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$ ]] \
+  || { echo "bad or missing PACKAGE in $META" >&2; exit 2; }
 [[ "$SVC_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$SVC_USER" != "root" ]] \
   || { echo "bad USER in $META: $SVC_USER" >&2; exit 2; }
 [[ "$STATE_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$STATE_DIR" != *..* ]] \
@@ -134,13 +124,8 @@ if [[ -n "$(find "$STAGE" -type l -print -quit)" ]]; then
   exit 2
 fi
 CTX=$STAGE/context
-if [[ $KIND == binary ]]; then
-  [[ -d "$CTX" && -f "$CTX/bin/$NAME" && -f "$STAGE/agent.env" && -f "$STAGE/deploy.env" ]] \
-    || { echo "staging is incomplete (need context/bin/$NAME, agent.env, deploy.env)" >&2; exit 1; }
-else
-  [[ -d "$CTX" && -f "$CTX/requirements.txt" && -f "$STAGE/agent.env" && -f "$STAGE/deploy.env" ]] \
-    || { echo "staging is incomplete (need context/requirements.txt, agent.env, deploy.env)" >&2; exit 1; }
-fi
+[[ -d "$CTX" && -f "$CTX/requirements.txt" && -f "$STAGE/agent.env" && -f "$STAGE/deploy.env" ]] \
+  || { echo "staging is incomplete (need context/requirements.txt, agent.env, deploy.env)" >&2; exit 1; }
 
 # deploy.env: KEY=VALUE lines, read (never sourced) and validated.
 val() { sed -n "s/^$1=//p" "$STAGE/deploy.env" | tail -1; }
@@ -148,176 +133,6 @@ REVISION=$(val REVISION)
 PRIORITY=$(val PRIORITY)
 [[ "$REVISION" =~ ^[0-9a-f]{7,40}$ ]] || { echo "bad REVISION" >&2; exit 2; }
 [[ -z "$PRIORITY" || "$PRIORITY" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad PRIORITY" >&2; exit 2; }
-
-if [[ $KIND == binary ]]; then
-  BIN_SRC=$CTX/bin/$NAME
-  [[ -f "$BIN_SRC" && ! -L "$BIN_SRC" ]] || { echo "the binary is not a regular file" >&2; exit 2; }
-  bin_size=$(stat -c %s "$BIN_SRC")
-  (( bin_size > 0 && bin_size <= 67108864 )) || { echo "the binary is empty or over 64 MiB" >&2; exit 2; }
-  [[ "$(head -c 4 "$BIN_SRC" | od -An -tx1 | tr -d ' \n')" == "7f454c46" ]] \
-    || { echo "the binary is not an ELF file" >&2; exit 2; }
-
-  ROOT=/opt/$NAME
-  install -d -m 755 -o root -g root "$ROOT" "$ROOT/releases"
-  [[ ! -e "$ROOT/current" || -L "$ROOT/current" ]] || { echo "refused: $ROOT/current is not a symlink" >&2; exit 2; }
-  REL="$ROOT/releases/$REVISION"
-  install -d -m 755 -o root -g root "$REL"
-  install -m 755 -o root -g root "$BIN_SRC" "$REL/$NAME.new"
-  mv -f "$REL/$NAME.new" "$REL/$NAME"
-  printf '%s\n' "$REVISION" > "$REL/REVISION.new"
-  chmod 644 "$REL/REVISION.new"
-  mv -f "$REL/REVISION.new" "$REL/REVISION"
-
-  exec_start="/opt/$NAME/current/$NAME"
-  [[ -n "$EXEC_ARGS" ]] && exec_start+=" $EXEC_ARGS"
-  {
-    cat <<EOF
-[Unit]
-Description=$NAME
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=$SVC_USER
-Group=$SVC_USER
-EOF
-    [[ $has_tz == 0 ]] && echo "Environment=TZ=America/New_York"
-    if [[ ${#EXTRA_ENV[@]} -gt 0 ]]; then
-      for env_item in "${EXTRA_ENV[@]}"; do
-        echo "Environment=$env_item"
-      done
-    fi
-    cat <<EOF
-EnvironmentFile=/etc/agents/$NAME.env
-WorkingDirectory=/opt/$NAME/current
-ExecStart=$exec_start
-StateDirectory=$NAME
-Restart=on-failure
-RestartSec=15
-NoNewPrivileges=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  } > "$WORK/unit.new"
-
-  [[ ! -L /etc/agents ]] || { echo "refused: /etc/agents is a symlink" >&2; exit 2; }
-  [[ -d /etc/agents ]] || install -d -m 755 -o root -g root /etc/agents
-  [[ ! -L "$STATE_DIR" ]] || { echo "refused: STATE_DIR is a symlink: $STATE_DIR" >&2; exit 2; }
-  install -d -m 755 -o "$SVC_USER" -g "$SVC_USER" "$STATE_DIR"
-
-  ENV_FILE="/etc/agents/$NAME.env"
-  had_env_prev=0
-  if [[ -f "$ENV_FILE" && ! -L "$ENV_FILE" ]]; then
-    install -m 640 -o root -g "$SVC_USER" "$ENV_FILE" "$ENV_FILE.prev"
-    had_env_prev=1
-  fi
-  install -m 640 -o root -g "$SVC_USER" "$STAGE/agent.env" "$ENV_FILE.tmp"
-  mv -f "$ENV_FILE.tmp" "$ENV_FILE"
-
-  curr_target=$(readlink "$ROOT/current" 2>/dev/null || true)
-  current_swapped=0
-  if [[ "$curr_target" != "$REL" ]]; then
-    if [[ -n "$curr_target" ]]; then
-      printf '%s\n' "$curr_target" > "$ROOT/current.prev"
-    else
-      rm -f "$ROOT/current.prev"
-    fi
-    ln -sfn "$REL" "$ROOT/current.new"
-    mv -Tf "$ROOT/current.new" "$ROOT/current"
-    current_swapped=1
-  fi
-
-  UNIT="/etc/systemd/system/$NAME.service"
-  had_unit_prev=0
-  if [[ -f "$UNIT" && ! -L "$UNIT" ]]; then
-    install -m 644 -o root -g root "$UNIT" "$UNIT.prev"
-    had_unit_prev=1
-  fi
-  install -m 644 -o root -g root "$WORK/unit.new" "$UNIT.tmp"
-  mv -f "$UNIT.tmp" "$UNIT"
-
-  systemctl daemon-reload
-  systemctl enable "$NAME" >/dev/null 2>&1
-
-  ok=1
-  if ! systemctl restart "$NAME"; then
-    ok=0
-  elif [[ -n "$HEALTH_URL" ]]; then
-    health_ok=0
-    for _ in $(seq 1 30); do
-      sleep 1
-      if ! systemctl is-active --quiet "$NAME"; then
-        ok=0
-        break
-      fi
-      if python3 - "$HEALTH_URL" <<'EOF'
-import sys, urllib.request
-try:
-    with urllib.request.urlopen(sys.argv[1], timeout=2) as resp:
-        sys.exit(0 if resp.status == 200 else 1)
-except Exception:
-    sys.exit(1)
-EOF
-      then
-        sleep 2
-        systemctl is-active --quiet "$NAME" || ok=0
-        health_ok=1
-        break
-      fi
-    done
-    [[ $health_ok == 1 ]] || ok=0
-  else
-    for _ in $(seq 1 15); do
-      sleep 1
-      if ! systemctl is-active --quiet "$NAME"; then
-        ok=0
-        break
-      fi
-    done
-  fi
-
-  if [[ $ok == 1 ]]; then
-    # Keep the newest 3 releases plus current and previous.
-    prev_keep=""
-    if [[ -s "$ROOT/current.prev" ]]; then prev_keep=$(cat "$ROOT/current.prev"); fi
-    newest=$(ls -1dt "$ROOT/releases"/*/ 2>/dev/null | head -3 | sed 's:/$::' || true)
-    for dir in "$ROOT/releases"/*; do
-      [[ -d "$dir" && ! -L "$dir" ]] || continue
-      [[ "$dir" == "$REL" || "$dir" == "$prev_keep" ]] && continue
-      grep -qxF -- "$dir" <<<"$newest" && continue
-      rm -rf "$dir"
-    done
-    echo "$NAME running $(cat "$ROOT/current/REVISION" 2>/dev/null || echo '')"
-    journalctl -u "$NAME" -n 15 --no-pager -o cat --since "-35s" || true
-    exit 0
-  fi
-
-  echo "$NAME failed to start; rolling back" >&2
-  journalctl -u "$NAME" -n 40 --no-pager -o cat >&2 || true
-  rolled_back=0
-  if [[ $had_env_prev == 1 && -f "$ENV_FILE.prev" ]]; then
-    mv -f "$ENV_FILE.prev" "$ENV_FILE"
-    rolled_back=1
-  fi
-  if [[ $had_unit_prev == 1 && -f "$UNIT.prev" ]]; then
-    mv -f "$UNIT.prev" "$UNIT"
-    rolled_back=1
-  fi
-  if [[ $current_swapped == 1 && -s "$ROOT/current.prev" ]]; then
-    prev_target=$(cat "$ROOT/current.prev")
-    if [[ -n "$prev_target" && -d "$prev_target" ]]; then
-      ln -sfn "$prev_target" "$ROOT/current.new"
-      mv -Tf "$ROOT/current.new" "$ROOT/current"
-      rolled_back=1
-    fi
-  fi
-  if [[ $rolled_back == 1 ]]; then
-    systemctl daemon-reload && systemctl restart "$NAME" || true
-  fi
-  exit 1
-fi
 
 # requirements.txt: validate every non-empty, non-comment line before building a venv or running pip.
 python3 - "$CTX/requirements.txt" <<'EOF'

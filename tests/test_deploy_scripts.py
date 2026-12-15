@@ -391,13 +391,12 @@ def test_agent_lxc_deploy_security_guards():
     assert 'install -d -m 755 -o "$SVC_USER" -g "$SVC_USER" "$STATE_DIR"' in script
 
     # Staging builds (venv + app.new) must complete before any live mutation of env/venv/app/unit.
-    py = script[script.index("# requirements.txt: validate every non-empty"):]  # the Python-mode section
-    venv_build_pos = py.index("runuser -u nobody")
-    app_build_pos = py.index('"$ROOT/app.new/REVISION"')
-    env_swap_pos = py.index('mv -f "$ENV_FILE.tmp" "$ENV_FILE"')
-    venv_swap_pos = py.index('mv -Tf "$ROOT/venv.new" "$ROOT/venv"')
-    app_swap_pos = py.index('mv "$ROOT/app.new" "$ROOT/app"')
-    unit_swap_pos = py.index('mv -f "$UNIT.tmp" "$UNIT"')
+    venv_build_pos = script.index("runuser -u nobody")
+    app_build_pos = script.index('"$ROOT/app.new/REVISION"')
+    env_swap_pos = script.index('mv -f "$ENV_FILE.tmp" "$ENV_FILE"')
+    venv_swap_pos = script.index('mv -Tf "$ROOT/venv.new" "$ROOT/venv"')
+    app_swap_pos = script.index('mv "$ROOT/app.new" "$ROOT/app"')
+    unit_swap_pos = script.index('mv -f "$UNIT.tmp" "$UNIT"')
     assert venv_build_pos < app_build_pos < env_swap_pos < venv_swap_pos < app_swap_pos < unit_swap_pos
     assert re.search(r'install -m 0?640 -o root -g "\$SVC_USER" "\$STAGE/agent\.env" "\$ENV_FILE\.tmp"', script)
     assert re.search(r'install -m 0?640 -o root -g "\$SVC_USER" "\$ENV_FILE" "\$ENV_FILE\.prev"', script)
@@ -624,82 +623,3 @@ def test_agent_lxc_deploy_validates_requirements_txt_and_venv_symlinks(tmp_path,
 
 
 
-
-
-# --- agent-lxc-deploy binary mode (KIND=binary in root's /etc/agents/<name>.lxc) ---
-
-def _binary_block(script: str) -> str:
-    start = script.index('if [[ $KIND == binary ]]; then\n  BIN_SRC=')
-    end = script.index("# requirements.txt: validate every non-empty")
-    return script[start:end]
-
-
-def test_agent_lxc_deploy_kind_comes_only_from_root_metadata():
-    script = _read("deploy/lxc-host/agent-lxc-deploy")
-    assert 'KIND=python' in script and "KIND=*) KIND=${line#KIND=} ;;" in script
-    parse_pos = script.index("KIND=*) KIND=${line#KIND=} ;;")
-    assert parse_pos < script.index('done < "$META"'), "KIND is read inside the .lxc loop only"
-    assert re.search(r'\[\[ "\$KIND" == python \|\| "\$KIND" == binary \]\]\s*\\\n\s*\|\| \{ echo "bad KIND in \$META', script)
-    # Never from staged files: deploy.env's reader only takes REVISION and PRIORITY.
-    assert "val KIND" not in script and "$STAGE/deploy.env\" | grep KIND" not in script
-    assignments = [line.strip() for line in re.findall(r"^\s*KIND=.*$", script, re.M)]
-    assert assignments == ["KIND=python", "KIND=*) KIND=${line#KIND=} ;;"], "KIND is set only by the default and the .lxc parser"
-    # PACKAGE is only required for Python agents.
-    assert re.search(r'if \[\[ \$KIND == python \]\]; then\n\s+\[\[ "\$PACKAGE" =~', script)
-
-
-def test_agent_lxc_deploy_binary_mode_validates_elf_and_size():
-    block = _binary_block(_read("deploy/lxc-host/agent-lxc-deploy"))
-    assert 'BIN_SRC=$CTX/bin/$NAME' in block
-    assert '[[ -f "$BIN_SRC" && ! -L "$BIN_SRC" ]]' in block
-    assert "67108864" in block, "64 MiB cap"
-    assert "7f454c46" in block, "must start with \\x7fELF"
-    # Checks happen before anything under /opt is touched.
-    assert block.index("7f454c46") < block.index('install -d -m 755 -o root -g root "$ROOT"')
-    script = _read("deploy/lxc-host/agent-lxc-deploy")
-    assert 'staging is incomplete (need context/bin/$NAME, agent.env, deploy.env)' in script
-
-
-def test_agent_lxc_deploy_binary_mode_release_symlink_and_rollback():
-    block = _binary_block(_read("deploy/lxc-host/agent-lxc-deploy"))
-    assert 'REL="$ROOT/releases/$REVISION"' in block
-    assert 'install -m 755 -o root -g root "$BIN_SRC" "$REL/$NAME.new"' in block
-    assert 'ln -sfn "$REL" "$ROOT/current.new"' in block and 'mv -Tf "$ROOT/current.new" "$ROOT/current"' in block
-    assert '> "$ROOT/current.prev"' in block
-    # A real directory at current is refused, not replaced.
-    assert '[[ ! -e "$ROOT/current" || -L "$ROOT/current" ]]' in block
-    # Rollback restores env, unit and the current symlink, then restarts.
-    rollback = block[block.index("failed to start; rolling back"):]
-    for piece in ('mv -f "$ENV_FILE.prev" "$ENV_FILE"', 'mv -f "$UNIT.prev" "$UNIT"', 'mv -Tf "$ROOT/current.new" "$ROOT/current"',
-                  'systemctl restart "$NAME"', "exit 1"):
-        assert piece in rollback, piece
-    # Success keeps the newest 3 releases plus current and previous; Python's app and venvs are left alone.
-    assert "head -3" in block and "exit 0" in block
-    assert "$ROOT/app" not in block and "venvs" not in block
-
-
-def test_agent_lxc_deploy_binary_unit_execstart():
-    block = _binary_block(_read("deploy/lxc-host/agent-lxc-deploy"))
-    assert 'exec_start="/opt/$NAME/current/$NAME"' in block
-    assert '[[ -n "$EXEC_ARGS" ]] && exec_start+=" $EXEC_ARGS"' in block
-    assert "WorkingDirectory=/opt/$NAME/current" in block
-    for line in ("EnvironmentFile=/etc/agents/$NAME.env", "StateDirectory=$NAME", "Restart=on-failure", "RestartSec=15",
-                 "NoNewPrivileges=yes", "User=$SVC_USER", 'echo "Environment=TZ=America/New_York"'):
-        assert line in block, line
-    # The health wait is the same as Python mode's: HEALTH_URL polled for 30 s while the unit stays active.
-    assert 'python3 - "$HEALTH_URL" <<\'EOF\'' in block and "seq 1 30" in block and "seq 1 15" in block
-
-
-def test_agent_lxc_deploy_python_mode_unchanged():
-    script = _read("deploy/lxc-host/agent-lxc-deploy")
-    section = script[script.index("# requirements.txt: validate every non-empty"):]
-    stored = (ROOT / "tests" / "fixtures" / "agent-lxc-deploy.python-section.txt").read_text(encoding="utf-8")
-    assert section == stored
-
-
-def test_agent_lxc_deploy_bash_syntax():
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("no bash")
-    done = subprocess.run([bash, "-n", str(DEPLOY / "lxc-host" / "agent-lxc-deploy")], capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
