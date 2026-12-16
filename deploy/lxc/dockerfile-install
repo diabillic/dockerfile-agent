@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Installed as /usr/local/sbin/dockerfile-agent-install in the agent LXC; run by `deploy` via sudo.
-# Promotes /home/deploy/staging into /opt/dockerfile-agent, restarts the service, and rolls
+# Installed as /usr/local/sbin/dockerfile-install in the agent LXC; run by `deploy` via sudo.
+# Promotes /home/deploy/staging into /opt/dockerfile, restarts the service, and rolls
 # back to the previous release if the service doesn't stay up.
 set -euo pipefail
 
 STAGE=/home/deploy/staging
-ROOT=/opt/dockerfile-agent
-UNIT=/etc/systemd/system/dockerfile-agent.service
+ROOT=/opt/dockerfile
+UNIT=/etc/systemd/system/dockerfile.service
 
-[[ -d "$STAGE/dockerfile_agent" && -f "$STAGE/requirements.txt" && -f "$STAGE/agent.env" ]] \
+[[ -d "$STAGE/dockerfile_gen" && -f "$STAGE/requirements.txt" && -f "$STAGE/agent.env" ]] \
   || { echo "staging is incomplete" >&2; exit 1; }
 
 # Config: root-owned, readable by the service account only.
-install -m 640 -o root -g dockerfile-agent "$STAGE/agent.env" /etc/dockerfile-agent/agent.env
+install -m 640 -o root -g dockerfile "$STAGE/agent.env" /etc/dockerfile/agent.env
 
 # Rebuild the venv only when requirements change.
 req_hash=$(sha256sum "$STAGE/requirements.txt" | cut -d' ' -f1)
@@ -28,7 +28,7 @@ fi
 
 rm -rf "$ROOT/app.new"
 install -d "$ROOT/app.new"
-cp -r "$STAGE/dockerfile_agent" "$STAGE/requirements.txt" "$ROOT/app.new/"
+cp -r "$STAGE/dockerfile_gen" "$STAGE/requirements.txt" "$ROOT/app.new/"
 [[ -f "$STAGE/REVISION" ]] && cp "$STAGE/REVISION" "$ROOT/app.new/"
 # Normalise modes: staged files can arrive owner-only; the service account must read them.
 chown -R root:root "$ROOT/app.new"
@@ -44,13 +44,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=dockerfile-agent
-Group=dockerfile-agent
-Environment=STATE_PATH=/var/lib/dockerfile-agent/state.json
-EnvironmentFile=/etc/dockerfile-agent/agent.env
-WorkingDirectory=/opt/dockerfile-agent/app
-ExecStart=/opt/dockerfile-agent/venv/bin/python -m dockerfile_agent
-StateDirectory=dockerfile-agent
+User=dockerfile
+Group=dockerfile
+Environment=STATE_PATH=/var/lib/dockerfile/state.json
+EnvironmentFile=/etc/dockerfile/agent.env
+WorkingDirectory=/opt/dockerfile/app
+ExecStart=/opt/dockerfile/venv/bin/python -m dockerfile_gen
+StateDirectory=dockerfile
 Restart=on-failure
 RestartSec=30
 NoNewPrivileges=yes
@@ -60,22 +60,22 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable dockerfile-agent >/dev/null 2>&1
-systemctl restart dockerfile-agent
+systemctl enable dockerfile >/dev/null 2>&1
+systemctl restart dockerfile
 
 # Healthy = still active after 20s (config errors exit immediately; first cycle runs right away).
 sleep 20
-if systemctl is-active --quiet dockerfile-agent; then
-  echo "dockerfile-agent running $(cat "$ROOT/app/REVISION" 2>/dev/null || echo '')"
-  journalctl -u dockerfile-agent -n 15 --no-pager -o cat --since "-25s"
+if systemctl is-active --quiet dockerfile; then
+  echo "dockerfile running $(cat "$ROOT/app/REVISION" 2>/dev/null || echo '')"
+  journalctl -u dockerfile -n 15 --no-pager -o cat --since "-25s"
   exit 0
 fi
 
-echo "dockerfile-agent failed to start; rolling back" >&2
-journalctl -u dockerfile-agent -n 40 --no-pager -o cat >&2
+echo "dockerfile failed to start; rolling back" >&2
+journalctl -u dockerfile -n 40 --no-pager -o cat >&2
 if [[ -d "$ROOT/app.prev" ]]; then
   rm -rf "$ROOT/app.failed"; mv "$ROOT/app" "$ROOT/app.failed"; mv "$ROOT/app.prev" "$ROOT/app"
   [[ -d "$ROOT/venv.prev" ]] && { rm -rf "$ROOT/venv"; mv "$ROOT/venv.prev" "$ROOT/venv"; }
-  systemctl restart dockerfile-agent
+  systemctl restart dockerfile
 fi
 exit 1

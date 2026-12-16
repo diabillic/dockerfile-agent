@@ -1,4 +1,4 @@
-"""Entry point: python -m dockerfile_agent [--once | --render PATH]."""
+"""Entry point: python -m dockerfile_gen [--once | --render PATH]."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .notice import Outbox
 from .render import facts, render
 from .state import State
 
-log = logging.getLogger("dockerfile_agent")
+log = logging.getLogger("dockerfile_gen")
 CYCLE_GRACE = 15 * 60  # longest a cycle (fetching, rendering and pushing every repo) should take
 
 
@@ -34,7 +34,7 @@ def _health_port() -> int:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="dockerfile_agent")
+    ap = argparse.ArgumentParser(prog="dockerfile_gen")
     ap.add_argument("--once", action="store_true", help="run one cycle and exit")
     ap.add_argument("--render", metavar="PATH", help="print the generated files for a local checkout and exit")
     args = ap.parse_args()
@@ -59,7 +59,7 @@ def main() -> None:
     health.reset()
     health.beat("repo watch", cfg.poll_seconds + CYCLE_GRACE)
     if not args.once and health_port > 0:
-        health.serve(port=health_port, name="dockerfile-agent")
+        health.serve(port=health_port, name="dockerfile")
     while True:
         health.beat("repo watch", cfg.poll_seconds + CYCLE_GRACE)
         try:

@@ -19,7 +19,7 @@ from pathlib import Path
 
 # Packages the LXC needs for deploys and its own Python, not the containerised service.
 HOST_ONLY = {"python3", "python3-venv", "python3-pip", "rsync", "sudo", "openssh-server"}
-GENERATED_BY = "dockerfile-agent"
+GENERATED_BY = "dockerfile"
 
 
 class NotAnAgent(Exception):

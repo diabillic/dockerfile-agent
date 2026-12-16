@@ -1,4 +1,4 @@
-# dockerfile-agent
+# dockerfile
 
 Keeps a generated `Dockerfile` (and `.dockerignore`) in every agent repository, current with
 whatever is pushed. It watches each private repository (on GitHub, or a Gitea server with
@@ -31,7 +31,7 @@ It follows how the agent is deployed today, so it changes when the deployment do
 | `<package>/health.py` | `HEALTHCHECK` running `python -m <package>.health` every 60 s (unhealthy after 5 failures in a row, 2 min start period) |
 
 **Health checks.** `health.py` is one shared file, kept identical in every agent (this repository's
-`dockerfile_agent/health.py` is the reference copy). Each of an agent's loops calls
+`dockerfile_gen/health.py` is the reference copy). Each of an agent's loops calls
 `health.beat(name, within)` every time round, promising to come back within that many seconds, and
 `health.endpoint(name, url)` registers anything it serves (the agent bus's `/health`). The check fails
 when a loop is overdue or an endpoint stops answering 200, so a hung or crashed loop shows up as
@@ -45,7 +45,7 @@ something relevant changed. Each Dockerfile's header shows how to build and run 
 public copies, CI builds the image on every push to prove it still builds.
 
 A repository without a `deploy/lxc/*-install` unit isn't an agent; it's reported once and skipped.
-Preview the output for a local checkout with `python -m dockerfile_agent --render <path>`.
+Preview the output for a local checkout with `python -m dockerfile_gen --render <path>`.
 
 ## Deployment
 
@@ -54,7 +54,7 @@ Every push to `main` runs the tests. The deploy job then sends the build context
 a Docker host. There, the root-owned `agent-deploy` builds the image and replaces the container,
 and rolls back if the new one doesn't stay up. Each build pulls the newest base image and runs
 `apt-get full-upgrade`, so every deployed image is fully patched. State lives in the
-`dockerfile-agent-data` volume.
+`dockerfile-data` volume.
 
 | Variable | Expected value |
 |---|---|
@@ -62,7 +62,7 @@ and rolls back if the new one doesn't stay up. Each build pulls the newest base 
 | `PRIORITY` | `high` (default) or `low`. Picks the deploying runner (`[self-hosted, proxmox]` or `[self-hosted, low-priority]`) and sets the container label `homelab.priority`. |
 | `BUS_HOST_PORT` | Optional. Host port for the agent bus when several agents share a host. The container still listens on `AGENT_BUS_PORT`. |
 
-To prepare a Docker host, run `deploy/docker-host.sh` from the dockerfile-agent repository. It
+To prepare a Docker host, run `deploy/docker-host.sh` from the dockerfile repository. It
 installs `agent-deploy`, creates the `deploy` user, allows only the given runners in, and turns
 on unattended security upgrades. With `DOCKER_API_ALLOW=<ip,...>` it also opens the Docker API on
 tcp/2375 for a remote manager such as Dockhand, firewalled to those addresses. That API has no
@@ -98,7 +98,7 @@ Same pattern as the other agents: a systemd service in its own LXC, deployed by 
 the shared self-hosted runner.
 
 ```bash
-PVE_HOST=root@<proxmox-ip> REPOS="owner/agent-a owner/agent-b owner/dockerfile-agent" \
+PVE_HOST=root@<proxmox-ip> REPOS="owner/agent-a owner/agent-b owner/dockerfile" \
   ADMIN_PUBKEY=~/.ssh/id_ed25519.pub deploy/provision.sh
 ```
 
@@ -123,7 +123,7 @@ Actions**; the deploy job stops with a clear error if a required one is missing.
 | secret | `PUBLIC_DEPLOY_KEY` | for the public copy | Private half of a write deploy key on the public copy, used to publish to it. |
 | variable | `PUBLIC_OWNER` | for public checks | The GitHub owner of the public copies: `<PUBLIC_OWNER>/<name>`. Empty: public copies aren't checked. |
 | variable | `GIT_SSH_URL`, `GIT_HOST_KEY` | for a Gitea server | Where the private repositories live, with `{repo}` for `owner/name` (e.g. `ssh://git@gitea.example:2222/{repo}.git`), and that server's `known_hosts` line (`[gitea.example]:2222 ssh-ed25519 AAAA...`). Default: GitHub. |
-| variable | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | optional | Author of the agent's commits. Default `Dockerfile agent` / `dockerfile-agent@localhost`. |
+| variable | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | optional | Author of the agent's commits. Default `Dockerfile agent` / `dockerfile@localhost`. |
 | variable | `BASE_IMAGE` | optional | Default `python:3.13-slim-trixie` (Python 3.13, as on the Debian 13 LXCs). |
 | variable | `TIMEZONE` | optional | The images' clock (`TZ`, with `tzdata`), an IANA zone such as `America/New_York`. Default `UTC`. Changing it regenerates every Dockerfile. |
 | variable | `POLL_SECONDS`, `PUBLIC_GRACE_MINUTES`, `WATCH_PUBLIC`, `BRANCH` | optional | Defaults `60`, `20`, `true`, `main`. |
@@ -132,12 +132,12 @@ Actions**; the deploy job stops with a clear error if a required one is missing.
 ## Operating
 
 ```bash
-ssh root@<agent-ip> journalctl -u dockerfile-agent -f
+ssh root@<agent-ip> journalctl -u dockerfile -f
 ```
 
 State (last seen heads, pending public mismatches, error counts) is in
-`/var/lib/dockerfile-agent/state.json`. Delete it to make the agent re-check everything on its next
-cycle. Clones live in `/var/lib/dockerfile-agent/work`.
+`/var/lib/dockerfile/state.json`. Delete it to make the agent re-check everything on its next
+cycle. Clones live in `/var/lib/dockerfile/work`.
 
 ## Develop
 

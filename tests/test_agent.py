@@ -5,11 +5,11 @@ import subprocess
 
 import pytest
 
-from dockerfile_agent.agent import ERROR_AFTER, Agent
-from dockerfile_agent.config import Config
-from dockerfile_agent.gitops import Git
-from dockerfile_agent.render import NotAnAgent, facts, render
-from dockerfile_agent.state import State
+from dockerfile_gen.agent import ERROR_AFTER, Agent
+from dockerfile_gen.config import Config
+from dockerfile_gen.gitops import Git
+from dockerfile_gen.render import NotAnAgent, facts, render
+from dockerfile_gen.state import State
 
 BASE = "python:3.13-slim-trixie"
 UNIT = """#!/usr/bin/env bash
@@ -136,7 +136,7 @@ def test_healthcheck_only_for_agents_with_a_health_module(tmp_path):
 
 
 def test_health_fails_when_a_loop_is_overdue_or_an_endpoint_is_down(tmp_path, monkeypatch):
-    from dockerfile_agent import health
+    from dockerfile_gen import health
 
     monkeypatch.setenv("HEALTH_DIR", str(tmp_path / "health"))
     assert health.check()[0] == ["nothing has checked in yet"]
@@ -153,7 +153,7 @@ def test_health_fails_when_a_loop_is_overdue_or_an_endpoint_is_down(tmp_path, mo
 
 
 def test_health_status_payload_reports_200_and_503(tmp_path, monkeypatch):
-    from dockerfile_agent import health
+    from dockerfile_gen import health
 
     monkeypatch.setenv("HEALTH_DIR", str(tmp_path / "health"))
     code, body = health.status_payload("demo-agent")
@@ -178,7 +178,7 @@ def test_health_status_payload_reports_200_and_503(tmp_path, monkeypatch):
 def test_health_serve_responds_to_get_health_and_404(tmp_path, monkeypatch):
     import io
     import json
-    from dockerfile_agent import health
+    from dockerfile_gen import health
 
     class _KeepBytesIO(io.BytesIO):
         def close(self):
@@ -248,7 +248,7 @@ def test_health_serve_responds_to_get_health_and_404(tmp_path, monkeypatch):
 
 def test_main_starts_health_server_unless_once_or_disabled(tmp_path, monkeypatch):
     import sys
-    from dockerfile_agent import __main__ as main_mod, health
+    from dockerfile_gen import __main__ as main_mod, health
 
     monkeypatch.setenv("REPOS", "me/demo")
     monkeypatch.setenv("STATE_PATH", str(tmp_path / "state.json"))
@@ -269,23 +269,23 @@ def test_main_starts_health_server_unless_once_or_disabled(tmp_path, monkeypatch
     # Normal daemon startup with default HEALTH_PORT=8765 beats before serving.
     monkeypatch.delenv("HEALTH_PORT", raising=False)
     monkeypatch.setattr(main_mod.time, "sleep", lambda s: (_ for _ in ()).throw(StopLoop()))
-    monkeypatch.setattr(sys, "argv", ["dockerfile_agent"])
+    monkeypatch.setattr(sys, "argv", ["dockerfile_gen"])
     with pytest.raises(StopLoop):
         main_mod.main()
-    assert events[:2] == [("beat", "repo watch"), ("serve", {"port": 8765, "name": "dockerfile-agent"})]
+    assert events[:2] == [("beat", "repo watch"), ("serve", {"port": 8765, "name": "dockerfile"})]
 
     # Whitespace/empty HEALTH_PORT defaults cleanly; custom HEALTH_PORT parses cleanly.
     events.clear()
     monkeypatch.setenv("HEALTH_PORT", "   ")
     with pytest.raises(StopLoop):
         main_mod.main()
-    assert [e for e in events if e[0] == "serve"] == [("serve", {"port": 8765, "name": "dockerfile-agent"})]
+    assert [e for e in events if e[0] == "serve"] == [("serve", {"port": 8765, "name": "dockerfile"})]
 
     events.clear()
     monkeypatch.setenv("HEALTH_PORT", " 9123 ")
     with pytest.raises(StopLoop):
         main_mod.main()
-    assert [e for e in events if e[0] == "serve"] == [("serve", {"port": 9123, "name": "dockerfile-agent"})]
+    assert [e for e in events if e[0] == "serve"] == [("serve", {"port": 9123, "name": "dockerfile"})]
 
     # HEALTH_PORT=0 disables the server.
     events.clear()
@@ -297,7 +297,7 @@ def test_main_starts_health_server_unless_once_or_disabled(tmp_path, monkeypatch
     # --once does not start the server even when HEALTH_PORT > 0.
     events.clear()
     monkeypatch.setenv("HEALTH_PORT", "8765")
-    monkeypatch.setattr(sys, "argv", ["dockerfile_agent", "--once"])
+    monkeypatch.setattr(sys, "argv", ["dockerfile_gen", "--once"])
     main_mod.main()
     assert [e for e in events if e[0] == "serve"] == []
 
@@ -461,12 +461,18 @@ def test_deploy_renders_every_setting_it_is_given(path):
 
 
 def test_discord_posts_are_sent_under_the_agents_own_name(monkeypatch):
-    from dockerfile_agent import notice
+    import importlib
+    from dockerfile_gen import notice
+
+    monkeypatch.setenv("AGENT_NAME", "dockerfile")  # the deploy renders this; the package is dockerfile_gen
+    notice = importlib.reload(notice)
 
     posted = []
     monkeypatch.setattr(notice, "_post_webhook", lambda url, payload: posted.append(payload) or True)
     url = "https://discord.com/api/webhooks/" + "1/fake-TOKEN"  # split so secret scanners don't flag it
     assert notice.Outbox([url]).send(notice.Message("hi"))
     notice.Outbox([url], username="Someone else").send(notice.Message("hi"))
-    assert [p["username"] for p in posted] == ["dockerfile-agent", "Someone else"]
+    assert [p["username"] for p in posted] == ["dockerfile", "Someone else"]
     assert posted[0]["avatar_url"].endswith("/png/docker.png")
+    monkeypatch.delenv("AGENT_NAME")
+    importlib.reload(notice)

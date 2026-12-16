@@ -2,7 +2,7 @@
 # One-time (re-runnable) provisioning, run from an admin workstation with:
 #   - root SSH to the Proxmox host
 #   - gh CLI authenticated with admin on this repo and every watched repo
-# Creates the dockerfile-agent LXC, registers a runner instance for this repo on the existing
+# Creates the dockerfile LXC, registers a runner instance for this repo on the existing
 # gh-runner LXC, gives the agent a write deploy key on every watched repository, and sets the
 # AGENT_HOST and REPOS variables.
 # Env: PVE_HOST (SSH alias or address of the Proxmox host; required),
@@ -20,10 +20,10 @@ REPO=${GH_REPO:-$(cd "$HERE" && "$GH" repo view --json nameWithOwner --jq .nameW
 [[ -n "$REPO" ]] || { echo "set GH_REPO=owner/name" >&2; exit 1; }
 RUNNER_NAME=${RUNNER_NAME:-gh-runner}
 RUNNER_DIR=${RUNNER_DIR:-/opt/actions-runner-${REPO#*/}}
-AGENT_NAME=${AGENT_NAME:-dockerfile-agent}
+AGENT_NAME=${AGENT_NAME:-dockerfile}
 ADMIN_PUBKEY=${ADMIN_PUBKEY:-$HOME/.ssh/id_ed25519.pub}
 PVE=$PVE_HOST
-REMOTE=/root/dockerfile-agent-provision
+REMOTE=/root/dockerfile-provision
 
 read -r -a repo_list <<<"${REPOS//,/ }"
 names=""
@@ -42,7 +42,7 @@ kv() { sed -n "s/^$1=//p" <<<"$2" | tail -1; }
 echo "==> Copying scripts to $PVE:$REMOTE"
 ssh "$PVE" "mkdir -p $REMOTE"
 scp -q "$HERE/proxmox/create-lxc.sh" "$HERE/lxc/bootstrap-runner.sh" "$HERE/lxc/bootstrap-agent.sh" \
-  "$HERE/lxc/dockerfile-agent-install" "$PVE:$REMOTE/"
+  "$HERE/lxc/dockerfile-install" "$PVE:$REMOTE/"
 scp -q "$ADMIN_PUBKEY" "$PVE:$REMOTE/admin.pub"
 
 ip_re='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
@@ -73,8 +73,8 @@ DEPLOY_PUBKEY=$(kv DEPLOY_PUBKEY "$out")
 
 echo "==> Preparing agent CT $ACT"
 out=$(ssh "$PVE" "pct push $ACT $REMOTE/bootstrap-agent.sh /root/bootstrap-agent.sh && \
-  pct push $ACT $REMOTE/dockerfile-agent-install /root/dockerfile-agent-install && \
-  pct exec $ACT -- env LC_ALL=C.UTF-8 DEPLOY_PUBKEY=$(printf '%q' "$DEPLOY_PUBKEY") INSTALLER=/root/dockerfile-agent-install \
+  pct push $ACT $REMOTE/dockerfile-install /root/dockerfile-install && \
+  pct exec $ACT -- env LC_ALL=C.UTF-8 DEPLOY_PUBKEY=$(printf '%q' "$DEPLOY_PUBKEY") INSTALLER=/root/dockerfile-install \
   KEY_NAMES=$(printf '%q' "$names") bash /root/bootstrap-agent.sh")
 echo "$out" | grep -v '^KEY '
 

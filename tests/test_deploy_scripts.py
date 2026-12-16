@@ -247,7 +247,7 @@ def test_agent_deploy_lock_rollback_and_legacy_staging():
 
 
 def test_pin_github_host_keys_reuses_existing_file(tmp_path, monkeypatch):
-    from dockerfile_agent import gitops
+    from dockerfile_gen import gitops
 
     kh = tmp_path / "known_hosts"
     kh.write_text("github.com ssh-ed25519 AAAA\n", encoding="utf-8")

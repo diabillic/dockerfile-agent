@@ -44,10 +44,10 @@ class Config:
     base_image: str = "python:3.13-slim-trixie"
     timezone: str = "UTC"  # the images' clock (TZ), e.g. America/New_York
     author_name: str = "Dockerfile agent"
-    author_email: str = "dockerfile-agent@localhost"
-    keys_dir: str = "/var/lib/dockerfile-agent/keys"  # <repo name> = that repo's deploy key
-    work_dir: str = "/var/lib/dockerfile-agent/work"
-    state_path: str = "/var/lib/dockerfile-agent/state.json"
+    author_email: str = "dockerfile@localhost"
+    keys_dir: str = "/var/lib/dockerfile/keys"  # <repo name> = that repo's deploy key
+    work_dir: str = "/var/lib/dockerfile/work"
+    state_path: str = "/var/lib/dockerfile/state.json"
     notify_urls: list[str] = field(default_factory=list)
     ssh_url: str = "git@github.com:{repo}.git"  # the private repos (e.g. ssh://git@<gitea>:2222/{repo}.git)
     git_host_key: str = ""  # their server's known_hosts line, when it isn't GitHub
